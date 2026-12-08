@@ -48,7 +48,11 @@ pub fn write_private_json(
     )
 }
 
-fn read_private(dir: &File, name: &str, limit: usize) -> Result<Option<Vec<u8>>, StorageError> {
+pub(crate) fn read_private(
+    dir: &File,
+    name: &str,
+    limit: usize,
+) -> Result<Option<Vec<u8>>, StorageError> {
     let fd = match openat(dir, name, READ_FLAGS, Mode::empty()) {
         Ok(fd) => fd,
         Err(Errno::NOENT) => return Ok(None),
@@ -64,7 +68,7 @@ fn read_private(dir: &File, name: &str, limit: usize) -> Result<Option<Vec<u8>>,
     Ok(Some(bytes))
 }
 
-pub(super) fn write_private(
+pub(crate) fn write_private(
     dir: &File,
     name: &str,
     bytes: &[u8],

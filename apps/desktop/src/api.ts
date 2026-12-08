@@ -20,12 +20,17 @@ export type Device = {
   address: string | null;
   state: "online" | "offline" | "connecting";
 };
-export type DevicesView = { listener: Listener; devices: Device[] };
+export type DevicesView = {
+  listener: Listener;
+  devices: Device[];
+  offline_delivery: boolean;
+};
 export type NearbyDevice = { id: string; address: string; paired: boolean };
 export type ReceivedItem = Pick<HistoryEntry, "peer" | "media" | "size"> & {
   id: string;
 };
-export type Delivery = { id: string; error: string | null };
+export type Delivery = { id: string; error: string | null; queued: boolean };
+export type Outgoing = { id: string; peer: string; state: string };
 export type HistoryLimits = { entries: number; mib: number; days: number };
 export type HistoryConfiguration = {
   enabled: boolean;
@@ -85,6 +90,8 @@ export const discoveryLabels: Record<DiscoveryState, string> = {
 };
 
 export const api = {
+  outgoing: () => invoke<Outgoing[]>("outgoing_queue"),
+  cancelOutgoing: (id: string) => invoke<void>("cancel_outgoing", { id }),
   automaticNetwork: () => invoke<void>("automatic_network"),
   revoked: () => invoke<Device[]>("revoked_devices"),
   forgetRevoked: (id: string) =>

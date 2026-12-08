@@ -186,3 +186,14 @@ impl Registry {
         Ok(())
     }
 }
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+impl Registry {
+    pub(super) fn has_persistent_storage(&self) -> bool {
+        self.file.is_some()
+    }
+
+    pub(super) fn outbox_dir(&self) -> Result<std::fs::File, Error> {
+        Ok(self.file.as_ref().ok_or(Error::Unavailable)?.outbox_dir()?)
+    }
+}

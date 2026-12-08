@@ -4,6 +4,8 @@ pub mod bulk;
 #[cfg(target_os = "linux")]
 pub mod clipboard;
 pub mod ipc;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub mod outbox;
 #[cfg(target_os = "windows")]
 pub use lyteboard_windows as windows;
 #[cfg(target_os = "windows")]

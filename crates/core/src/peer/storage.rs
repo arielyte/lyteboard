@@ -3,7 +3,7 @@
 use lyteboard_protocol::peer::{NoiseKey, RouteId, validate_label, validate_lan_address};
 use std::{collections::HashSet, fs::File, io, net::SocketAddr, path::Path};
 #[cfg(any(target_os = "linux", target_os = "android"))]
-mod unix;
+pub(crate) mod unix;
 #[cfg(target_os = "android")]
 use rustix::{
     fs::{Mode, OFlags, mkdirat, openat},
@@ -428,3 +428,27 @@ fn credential_error(error: secret_service::Error) -> CredentialError {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+impl TrustFile {
+    pub(super) fn outbox_dir(&self) -> Result<File, StorageError> {
+        use rustix::{
+            fs::{Mode, OFlags, mkdirat, openat},
+            io::Errno,
+        };
+        let parent = &self.profile.dir;
+        match mkdirat(parent, "outbox", Mode::RWXU) {
+            Ok(()) => parent.sync_all()?,
+            Err(Errno::EXIST) => (),
+            Err(error) => return Err(error.into()),
+        }
+        let dir = File::from(openat(
+            parent,
+            "outbox",
+            unix::READ_FLAGS | OFlags::DIRECTORY,
+            Mode::empty(),
+        )?);
+        unix::check_private_dir(&dir)?;
+        Ok(dir)
+    }
+}

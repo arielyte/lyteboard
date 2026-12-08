@@ -139,7 +139,7 @@ internal fun RecipientsDialog(
     send: (Set<String>) -> Unit,
 ) {
     var chosen by remember(content) { mutableStateOf(initial) }
-    val available = devices.filter { it.connection == Connection.CONNECTED }.map(Device::id).toSet()
+    val available = devices.filter { !content.onlineOnly || it.connection == Connection.CONNECTED }.map(Device::id).toSet()
     val recipients = chosen.intersect(available)
     AlertDialog(
         onDismissRequest = close,
@@ -152,20 +152,24 @@ internal fun RecipientsDialog(
                 if (available.isEmpty()) {
                     Text("Open Lyteboard on a paired Linux device to send.")
                 } else {
-                    Text("Choose one or more online devices.")
+                    Text(when {
+                        content.sensitive -> "Sensitive content can only be sent to online devices."
+                        content.onlineOnly -> "History items can only be sent to online devices."
+                        else -> "Choose paired devices. Offline transfers wait up to 24 hours."
+                    })
                     for (peer in devices) {
-                        val online = peer.id in available
-                        val checked = online && peer.id in chosen
+                        val allowed = peer.id in available
+                        val checked = allowed && peer.id in chosen
                         Row(
                             Modifier.fillMaxWidth()
-                                .toggleable(checked, enabled = online, role = Role.Checkbox) {
+                                .toggleable(checked, enabled = allowed, role = Role.Checkbox) {
                                     chosen = if (it) chosen + peer.id else chosen - peer.id
                                 }.padding(vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Checkbox(checked, onCheckedChange = null, enabled = online)
-                            Text(if (online) peer.label else "${peer.label} · offline")
+                            Checkbox(checked, onCheckedChange = null, enabled = allowed)
+                            Text(if (peer.connection == Connection.CONNECTED) peer.label else "${peer.label} · offline")
                         }
                     }
                 }

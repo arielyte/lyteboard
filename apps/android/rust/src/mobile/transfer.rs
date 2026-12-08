@@ -27,6 +27,8 @@ struct Upload {
     sender: Sender,
     _permit: OwnedSemaphorePermit,
     awaiting_ack: bool,
+    #[cfg(target_os = "android")]
+    offline: Option<lyteboard_core::outbox::Attempt>,
     expires: Instant,
     progress: Instant,
 }
@@ -40,6 +42,8 @@ pub(super) async fn run(
     let expires = Instant::now() + SESSION;
     let mut upload: Option<Upload> = None;
     let mut download: Option<Download> = None;
+    let mut queued_tick = tokio::time::interval(Duration::from_secs(1));
+    queued_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         let deadline = expires
             .min(
@@ -62,6 +66,21 @@ pub(super) async fn run(
                     _ => return,
                 }
             }
+            _ = queued_tick.tick(), if cfg!(target_os = "android") && upload.is_none() => {
+                #[cfg(target_os = "android")]
+                if let Some((attempt,payload,permit)) = take_offline(engine,&session) {
+                    if !attempt.can_send() {
+                        attempt.finish(lyteboard_protocol::ipc::network::OutboxState::Expired);
+                        continue;
+                    }
+                    let id = attempt.id();
+                    if session.send_bulk(BulkRecord::Begin(payload.manifest(id))).await.is_err() { return; }
+                    upload = Some(Upload { id, payload, sender: Sender::default(), _permit: permit,
+                        awaiting_ack: false, offline: Some(attempt), expires: Instant::now() + TOTAL,
+                        progress: Instant::now() + PROGRESS });
+                }
+                continue;
+            }
             job = jobs.recv(), if upload.is_none() => {
                 let Some(job) = job else { return };
                 let payload = match timeout_at(deadline, Payload::validate(job.kind, job.bytes, None)).await {
@@ -77,7 +96,10 @@ pub(super) async fn run(
                 if session.send_bulk(BulkRecord::Begin(payload.manifest(id))).await.is_err() { return; }
                 upload = Some(Upload {
                     id, payload, sender: Sender::default(), _permit: job.permit,
-                    awaiting_ack: false, expires: Instant::now() + TOTAL, progress: Instant::now() + PROGRESS,
+                    awaiting_ack: false,
+                    #[cfg(target_os = "android")]
+                    offline: None,
+                    expires: Instant::now() + TOTAL, progress: Instant::now() + PROGRESS,
                 });
                 continue;
             }
@@ -159,18 +181,36 @@ pub(super) async fn run(
                     .is_some_and(|flow| flow.id == id && flow.awaiting_ack) =>
             {
                 if let Some(flow) = upload.take() {
-                    drop(flow._permit);
-                    engine.delivered(peer, flow.payload);
+                    #[cfg(target_os = "android")]
+                    let live = flow.offline.is_none();
+                    #[cfg(not(target_os = "android"))]
+                    let live = true;
+                    #[cfg(target_os = "android")]
+                    if let Some(attempt) = flow.offline {
+                        attempt.finish(lyteboard_protocol::ipc::network::OutboxState::Delivered);
+                    }
+                    engine.delivered(peer, flow.payload, live);
                 }
                 continue;
             }
             SessionEvent::PeerError { id: Some(id), .. }
                 if upload.as_ref().is_some_and(|flow| flow.id == id) =>
             {
-                upload = None;
-                engine
-                    .model()
-                    .finish_send(peer, "The peer rejected the transfer.");
+                #[cfg(target_os = "android")]
+                let live = upload.as_ref().is_some_and(|flow| flow.offline.is_none());
+                #[cfg(not(target_os = "android"))]
+                let live = true;
+                #[cfg(target_os = "android")]
+                if let Some(attempt) = upload.as_mut().and_then(|flow| flow.offline.take()) {
+                    attempt.finish(lyteboard_protocol::ipc::network::OutboxState::Failed);
+                }
+                let finished = upload.take();
+                if live {
+                    engine
+                        .model()
+                        .finish_send(peer, "The peer rejected the transfer.");
+                }
+                drop(finished);
                 continue;
             }
             _ => return,
@@ -179,4 +219,28 @@ pub(super) async fn run(
             return;
         }
     }
+}
+
+#[cfg(target_os = "android")]
+fn take_offline(
+    engine: &Engine,
+    session: &TcpSession<'_>,
+) -> Option<(
+    lyteboard_core::outbox::Attempt,
+    Payload,
+    OwnedSemaphorePermit,
+)> {
+    let model = engine.model();
+    if !model.active {
+        return None;
+    }
+    session.ensure_active().ok()?;
+    let permit = engine.outgoing.clone().try_acquire_owned().ok()?;
+    let (attempt, payload) = engine
+        .outbox
+        .as_ref()
+        .ok()?
+        .begin(session.peer_key())
+        .ok()??;
+    Some((attempt, payload, permit))
 }

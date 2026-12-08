@@ -11,7 +11,12 @@ import {
   type DesktopNotice,
   type ReceivedItem,
 } from "./api";
-import { DiscoverDevices, ManageDevice, RevokedDevices } from "./DeviceDialogs";
+import {
+  DiscoverDevices,
+  ManageDevice,
+  RevokedDevices,
+  OutgoingQueue,
+} from "./DeviceDialogs";
 import { History } from "./History";
 import { Settings } from "./Settings";
 import { PairDialog, type PairMode } from "./PairDialog";
@@ -22,6 +27,7 @@ type Modal =
   | { kind: "pair"; mode: PairMode }
   | { kind: "discover" }
   | { kind: "revoked" }
+  | { kind: "outgoing" }
   | { kind: "manage"; device: Device };
 export type Connection =
   | { state: "checking" | "offline" }
@@ -107,7 +113,10 @@ export function App() {
         next.state === "connected"
           ? new Set(
               next.network?.devices
-                .filter((device) => device.state === "online")
+                .filter(
+                  (device) =>
+                    next.network?.offline_delivery || device.state === "online",
+                )
                 .map((device) => device.id),
             )
           : new Set<string>();
@@ -252,9 +261,10 @@ export function App() {
     try {
       const outcomes = await api.send(recipients);
       const failures = outcomes.filter((outcome) => outcome.error !== null);
-      const delivered = outcomes.length - failures.length;
+      const queued = outcomes.filter((item) => item.queued).length;
+      const delivered = outcomes.length - failures.length - queued;
       setNotice({
-        message: `Clipboard delivered to ${delivered} of ${outcomes.length} ${outcomes.length === 1 ? "device" : "devices"}.`,
+        message: `Clipboard delivered to ${delivered} of ${outcomes.length} ${outcomes.length === 1 ? "device" : "devices"}.${queued ? ` ${queued} queued offline.` : ""}`,
         error: failures.length > 0,
         details: failures.map(
           ({ id, error }) => `${names.get(id) ?? id}: ${error}`,
@@ -349,6 +359,14 @@ export function App() {
                 >
                   Revoked devices
                 </button>
+                {network.offline_delivery && (
+                  <button
+                    type="button"
+                    onClick={() => setModal({ kind: "outgoing" })}
+                  >
+                    Outgoing transfers
+                  </button>
+                )}
                 <button
                   className="primary"
                   onClick={() => setModal({ kind: "pair", mode: "invite" })}
@@ -497,7 +515,11 @@ export function App() {
                           type="checkbox"
                           aria-label={`Select ${device.name}`}
                           checked={selected.includes(device.id)}
-                          disabled={device.state !== "online" || sending}
+                          disabled={
+                            (!network?.offline_delivery &&
+                              device.state !== "online") ||
+                            sending
+                          }
                           onChange={(event) => {
                             const checked = event.target.checked;
                             setSelected((previous) =>
@@ -523,7 +545,11 @@ export function App() {
                         </span>
                         <div className="row-actions">
                           <button
-                            disabled={device.state !== "online" || sending}
+                            disabled={
+                              (!network?.offline_delivery &&
+                                device.state !== "online") ||
+                              sending
+                            }
                             aria-label={`Send clipboard to ${device.name}`}
                             onClick={() => void send([device.id])}
                             type="button"
@@ -574,6 +600,9 @@ export function App() {
           />
         )}
       </main>
+      {modal?.kind === "outgoing" && (
+        <OutgoingQueue devices={deviceList} close={() => setModal(null)} />
+      )}
       {modal?.kind === "revoked" && (
         <RevokedDevices close={() => setModal(null)} changed={changed} />
       )}

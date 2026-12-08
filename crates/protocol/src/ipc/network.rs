@@ -18,6 +18,12 @@ pub const MAX_HISTORY_PREVIEW_BYTES: usize = 128 * 1024;
 pub enum Command {
     Status,
     ListenAutomatic,
+    Outbox {
+        offset: usize,
+    },
+    CancelOutgoing {
+        id: TransferId,
+    },
     Listen {
         address: SocketAddr,
     },
@@ -61,6 +67,8 @@ pub enum Command {
         peers: Vec<String>,
         media: Media,
         size: u32,
+        #[serde(default)]
+        offline_allowed: bool,
     },
     BulkDownload {
         offset: usize,
@@ -118,6 +126,10 @@ pub enum Reply {
     Queued(u64),
     BulkReady,
     BulkQueued(Vec<QueueOutcome>),
+    Outbox {
+        entries: Vec<OutboxRow>,
+        more: bool,
+    },
     BulkItem {
         media: Media,
         size: u32,
@@ -275,7 +287,8 @@ impl fmt::Debug for Reply {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum QueueOutcome {
     Queued(u64),
-    Error(String),
+    Offline(TransferId),
+    Error(#[serde(serialize_with = "serialize_queue_error")] String),
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -397,6 +410,7 @@ mod tests {
             peers: vec!["ff".repeat(32); MAX_RECIPIENTS],
             media: Media::Webp,
             size: crate::peer::MAX_IMAGE_BYTES as u32,
+            offline_allowed: true,
         });
         assert!(encode(&upload).unwrap().len() <= MAX_FRAME_BYTES);
         let report = Response::Network(Reply::BulkQueued(
@@ -470,7 +484,7 @@ mod tests {
 
 /// Includes JSON quotes and any escaping; two such fields fit with 32 hex peer IDs.
 pub const MAX_DIAGNOSTIC_JSON_BYTES: usize = 512;
-fn diagnostic_prefix(value: &str) -> std::borrow::Cow<'_, str> {
+fn diagnostic_prefix(value: &str, limit: usize) -> std::borrow::Cow<'_, str> {
     let mut used = 2; // JSON quotes
     let mut prefix = 0;
     for (at, ch) in value.char_indices() {
@@ -480,10 +494,10 @@ fn diagnostic_prefix(value: &str) -> std::borrow::Cow<'_, str> {
             _ => ch.len_utf8(),
         };
         used += cost;
-        if used <= MAX_DIAGNOSTIC_JSON_BYTES - 3 {
+        if used <= limit - 3 {
             prefix = at + ch.len_utf8();
         }
-        if used > MAX_DIAGNOSTIC_JSON_BYTES {
+        if used > limit {
             return std::borrow::Cow::Owned(format!("{}...", &value[..prefix]));
         }
     }
@@ -494,15 +508,64 @@ fn serialize_diagnostic<S: serde::Serializer>(
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     match value {
-        Some(value) => serializer.serialize_some(&diagnostic_prefix(value)),
+        Some(value) => {
+            serializer.serialize_some(&diagnostic_prefix(value, MAX_DIAGNOSTIC_JSON_BYTES))
+        }
         None => serializer.serialize_none(),
     }
+}
+
+// Reserve enough space for 32 outcomes even if every diagnostic needs escaping.
+fn serialize_queue_error<S: serde::Serializer>(
+    value: &str,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&diagnostic_prefix(value, 96))
 }
 
 #[cfg(test)]
 mod diagnostic_bounds_tests {
     use super::*;
     use crate::ipc::{self, Response};
+
+    #[test]
+    fn maximum_offline_outcomes_and_receipt_pages_fit_control_frames() {
+        let outcomes: [fn() -> QueueOutcome; 3] = [
+            || QueueOutcome::Error("\u{0}\\😀".repeat(100)),
+            || QueueOutcome::Offline([255; 16]),
+            || QueueOutcome::Queued(u64::MAX),
+        ];
+        for outcome in outcomes {
+            let response = Response::Network(Reply::BulkQueued(
+                (0..MAX_RECIPIENTS).map(|_| outcome()).collect(),
+            ));
+            let encoded = ipc::encode(&response).unwrap();
+            assert!(encoded.len() <= ipc::MAX_FRAME_BYTES);
+            let Response::Network(Reply::BulkQueued(decoded)) =
+                ipc::decode::<Response>(&encoded).unwrap()
+            else {
+                panic!("wrong response");
+            };
+            assert_eq!(decoded.len(), MAX_RECIPIENTS);
+        }
+        let page = Response::Network(Reply::Outbox {
+            entries: (0..DEVICES_PER_PAGE)
+                .map(|_| OutboxRow {
+                    id: [255; 16],
+                    peer: [255; 32],
+                    media: Media::Webp,
+                    size: u32::MAX,
+                    created: u64::MAX,
+                    state: OutboxState::Uncertain,
+                })
+                .collect(),
+            more: true,
+        });
+        let encoded = ipc::encode(&page).unwrap();
+        assert!(encoded.len() <= ipc::MAX_FRAME_BYTES);
+        assert_eq!(ipc::decode::<Response>(&encoded).unwrap(), page);
+    }
+
     #[test]
     fn maximum_preferences_fit_with_escaped_and_unicode_diagnostics() {
         for text in ["a", "\\", "\"", "\u{0}", "\n", "שלום", "😀"] {
@@ -551,12 +614,50 @@ mod diagnostic_bounds_tests {
         for (ch, count) in [("a", 510), ("\\", 255), ("\u{0}", 85), ("😀", 127)] {
             let exact = ch.repeat(count);
             assert!(serde_json::to_vec(&exact).unwrap().len() <= MAX_DIAGNOSTIC_JSON_BYTES);
-            assert_eq!(diagnostic_prefix(&exact), exact);
+            assert_eq!(diagnostic_prefix(&exact, MAX_DIAGNOSTIC_JSON_BYTES), exact);
             let oversized = format!("{exact}{}", ch.repeat(8));
-            let bounded = diagnostic_prefix(&oversized);
+            let bounded = diagnostic_prefix(&oversized, MAX_DIAGNOSTIC_JSON_BYTES);
             assert!(bounded.ends_with("..."));
             assert!(serde_json::to_vec(&bounded).unwrap().len() <= MAX_DIAGNOSTIC_JSON_BYTES);
         }
-        assert_eq!(diagnostic_prefix(""), "");
+        assert_eq!(diagnostic_prefix("", MAX_DIAGNOSTIC_JSON_BYTES), "");
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutboxState {
+    Queued,
+    Sending,
+    Delivered,
+    Failed,
+    Uncertain,
+    Expired,
+    Cancelled,
+}
+impl OutboxState {
+    pub fn is_live(self) -> bool {
+        matches!(self, Self::Queued | Self::Sending)
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Queued => "Queued",
+            Self::Sending => "Sending",
+            Self::Delivered => "Delivered",
+            Self::Failed => "Failed",
+            Self::Uncertain => "Uncertain",
+            Self::Expired => "Expired",
+            Self::Cancelled => "Cancelled",
+        }
+    }
+}
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutboxRow {
+    pub id: TransferId,
+    pub peer: NoiseKey,
+    pub media: Media,
+    pub size: u32,
+    pub created: u64,
+    pub state: OutboxState,
 }

@@ -110,6 +110,17 @@ impl Payload {
         })
     }
 
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub(crate) fn from_outbox(media: Media, bytes: Zeroizing<Vec<u8>>) -> Result<Self, Error> {
+        // The authenticated record contains the exact payload originally validated on admission.
+        validate_size(media, bytes.len())?;
+        Ok(Self {
+            media,
+            digest: Sha256::digest(&*bytes).into(),
+            bytes,
+        })
+    }
+
     pub fn manifest(&self, id: TransferId) -> Manifest {
         Manifest {
             id,

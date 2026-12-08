@@ -30,10 +30,14 @@ pub(crate) async fn send_selected(app: AppHandle) -> Result<(), String> {
     let replies = desktop::send_clipboard(recipients).await?;
     let sent = replies
         .iter()
-        .filter(|delivery| delivery.error.is_none())
+        .filter(|delivery| delivery.error.is_none() && !delivery.queued)
         .count();
     let total = replies.len();
+    let queued = replies.iter().filter(|delivery| delivery.queued).count();
     let mut status = format!("Clipboard delivered to {sent} of {total} devices.");
+    if queued > 0 {
+        status.push_str(&format!(" {queued} queued offline."));
+    }
     if let Some(reason) = replies
         .iter()
         .find_map(|delivery| delivery.error.as_deref())
@@ -41,7 +45,7 @@ pub(crate) async fn send_selected(app: AppHandle) -> Result<(), String> {
         status.push(' ');
         status.push_str(reason);
     }
-    lifecycle::notify(&app, status, sent != total);
+    lifecycle::notify(&app, status, sent + queued != total);
     Ok(())
 }
 

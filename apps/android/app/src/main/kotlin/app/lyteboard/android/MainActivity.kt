@@ -301,7 +301,7 @@ internal class PeerModel(application: Application) : AndroidViewModel(applicatio
 
     fun openHistory(row: HistoryRow, done: (Content) -> Unit) {
         viewModelScope.launch {
-            safely { done(withContext(Dispatchers.IO) { history.load(row) }) }
+            safely { done(withContext(Dispatchers.IO) { history.load(row).copy(allowOffline = false) }) }
         }
     }
 
@@ -314,16 +314,15 @@ internal class PeerModel(application: Application) : AndroidViewModel(applicatio
         draft = null
         sending = viewModelScope.launch {
             var delivered = 0
+            var queued = 0
             var lastFailure: String? = null
             try {
                 for ((index, id) in recipients.withIndex()) {
                     if (!visible) break
                     val status = withContext(Dispatchers.IO) {
                         try {
-                            check(endpoint.snapshot().devices.any { it.id == id && it.connection == Connection.CONNECTED }) {
-                                "The device is offline."
-                            }
-                            endpoint.send(id, content.kind, content.bytes)
+                            val queuedId = endpoint.sendManual(id, content.kind, content.bytes, content.onlineOnly)
+                            if (queuedId != null) return@withContext "Queued"
                             withTimeoutOrNull(75_000) {
                                 var value = endpoint.snapshot().sendStatus
                                 while (value == "Sending…") {
@@ -338,11 +337,12 @@ internal class PeerModel(application: Application) : AndroidViewModel(applicatio
                             failure.message ?: "Transfer failed."
                         }
                     }
-                    if (status == "Delivered.") delivered++ else lastFailure = status.ifBlank { "Connection closed." }
+                    if (status == "Delivered.") delivered++ else if (status == "Queued") queued++ else lastFailure = status.ifBlank { "Connection closed." }
                     if (index + 1 < recipients.size) report("Sending to ${index + 2} of ${recipients.size}…")
                 }
-                val missing = recipients.size - delivered
+                val missing = recipients.size - delivered - queued
                 report(when {
+                    queued > 0 -> "Delivered to $delivered, queued for $queued. ${lastFailure.orEmpty()}".trim()
                     missing == 0 -> "Delivered to $delivered ${if (delivered == 1) "device" else "devices"}."
                     delivered == 0 -> lastFailure ?: "Delivery stopped when Lyteboard left the foreground."
                     else -> "Delivered to $delivered of ${recipients.size} devices. ${lastFailure.orEmpty()}".trim()

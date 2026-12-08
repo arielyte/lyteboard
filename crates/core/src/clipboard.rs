@@ -67,6 +67,18 @@ impl Clipboard {
             .ok_or(Error::NoSupportedContent)
     }
 
+    /// The offline permission comes from the same offer as the bytes.
+    pub async fn read_for_send(self) -> Result<(Media, Zeroizing<Vec<u8>>, bool), Error> {
+        if self.0 == Backend::Wayland
+            && let Ok(Some(snapshot)) = monitor::Monitor::manual_snapshot(self).await
+        {
+            return Ok(snapshot);
+        }
+        let (media, bytes) = self.read_content().await?;
+        // The helper/X11 fallback cannot atomically associate privacy metadata with these bytes.
+        Ok((media, bytes, false))
+    }
+
     async fn read_selection(
         self,
         unattended: bool,

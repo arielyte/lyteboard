@@ -149,9 +149,25 @@ async fn handle(
         }),
         Ok(Ok(Request::GetVersion)) => Response::Version(lyteboard_core::VERSION.to_owned()),
         Ok(Ok(Request::Shutdown)) => return Some(stream),
-        Ok(Ok(Request::Network(Command::BulkUpload { peers, media, size }))) => {
+        Ok(Ok(Request::Network(Command::BulkUpload {
+            peers,
+            media,
+            size,
+            offline_allowed,
+        }))) => {
             let reply = match bulk_slots.try_acquire_owned() {
-                Ok(slot) => upload(&mut stream, &network, peers, media, size, slot).await,
+                Ok(slot) => {
+                    upload(
+                        &mut stream,
+                        &network,
+                        peers,
+                        media,
+                        size,
+                        slot,
+                        offline_allowed,
+                    )
+                    .await
+                }
                 Err(_) => Reply::Error("Local bulk transfers are busy.".into()),
             };
             Response::Network(reply)
@@ -271,7 +287,7 @@ async fn handle(
                             .try_acquire_owned()
                             .map_err(|_| "Local bulk transfers are busy.")?;
                         let payload = history.load(id).await?;
-                        Ok(network.upload(peers, payload, slot).await)
+                        Ok(network.upload(peers, payload, slot, false).await)
                     };
                     match timeout(REQUEST_TIMEOUT - Duration::from_millis(250), operation).await {
                         Ok(Ok(reply)) => reply,
@@ -306,6 +322,7 @@ async fn upload(
     media: Media,
     size: u32,
     slot: OwnedSemaphorePermit,
+    offline_allowed: bool,
 ) -> Reply {
     let operation = async {
         validate_size(media, size as usize).map_err(|error| error.to_string())?;
@@ -320,7 +337,7 @@ async fn upload(
         let payload = Payload::validate(media, bytes, None)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(network.upload(peers, payload, slot).await)
+        Ok(network.upload(peers, payload, slot, offline_allowed).await)
     };
     match timeout(BULK_TIMEOUT, operation).await {
         Ok(Ok(reply)) => reply,

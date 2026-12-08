@@ -27,8 +27,14 @@ internal val Kind.mime: String get() = when (this) {
 
 internal val Kind.extension: String get() = if (this == Kind.TEXT) "txt" else name.lowercase()
 
-internal data class Content(val kind: Kind, val bytes: ByteArray) {
+internal data class Content(
+    val kind: Kind,
+    val bytes: ByteArray,
+    val sensitive: Boolean = false,
+    val allowOffline: Boolean = true,
+) {
     val label: String get() = if (kind == Kind.TEXT) "Text" else kind.name
+    val onlineOnly: Boolean get() = sensitive || !allowOffline
 }
 
 internal fun textContent(value: CharSequence): Content {
@@ -57,7 +63,7 @@ internal fun readImage(context: Context, uri: Uri, advertisedType: String? = nul
 
 internal fun readShared(context: Context, intent: Intent): Content {
     check(intent.action == Intent.ACTION_SEND) { "This share action is unsupported." }
-    return if (intent.type == "text/plain") {
+    val content = if (intent.type == "text/plain") {
         val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT) ?: intent.clipData?.takeIf { it.itemCount > 0 }
             ?.getItemAt(0)?.text ?: error("No text was shared.")
         textContent(text)
@@ -67,6 +73,8 @@ internal fun readShared(context: Context, intent: Intent): Content {
             ?: error("No image was shared.")
         readImage(context, uri, intent.type)
     }
+    return content.copy(sensitive = intent.clipData?.isSensitive() == true ||
+        intent.getBooleanExtra("android.content.extra.IS_SENSITIVE", false))
 }
 
 internal fun foregroundClip(context: Context): ClipData =
@@ -75,8 +83,9 @@ internal fun foregroundClip(context: Context): ClipData =
 
 internal fun readClipboard(context: Context, clip: ClipData): Content {
     val item = clip.getItemAt(0)
-    return item.text?.let(::textContent) ?: item.uri?.let { readImage(context, it) }
+    val content = item.text?.let(::textContent) ?: item.uri?.let { readImage(context, it) }
         ?: error("The clipboard has no supported text or image.")
+    return content.copy(sensitive = clip.isSensitive())
 }
 
 internal fun copyContent(context: Context, content: Content) {
@@ -117,3 +126,5 @@ internal fun previewBitmap(content: Content): Bitmap? {
         inSampleSize = sample
     })
 }
+private fun ClipData.isSensitive(): Boolean =
+    description.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true

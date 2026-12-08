@@ -6,6 +6,7 @@ import {
   type Device,
   type Listener,
   type NearbyDevice,
+  type Outgoing,
 } from "./api";
 import { Dialog } from "./Dialog";
 
@@ -365,6 +366,75 @@ export function RevokedDevices({
           )}
         </div>
       ))}
+    </Dialog>
+  );
+}
+
+export function OutgoingQueue({
+  devices,
+  close,
+}: {
+  devices: Device[];
+  close: () => void;
+}) {
+  const [rows, setRows] = useState<Outgoing[]>([]);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const update = useCallback(async () => {
+    try {
+      setRows(await api.outgoing());
+      setError("");
+    } catch (failure) {
+      setError(errorMessage(failure));
+    }
+  }, []);
+  useEffect(() => {
+    const initial = window.setTimeout(() => void update(), 0);
+    const timer = window.setInterval(() => void update(), 2000);
+    return () => {
+      window.clearTimeout(initial);
+      window.clearInterval(timer);
+    };
+  }, [update]);
+  async function cancel(id: string) {
+    setBusy(true);
+    try {
+      await api.cancelOutgoing(id);
+      await update();
+    } catch (failure) {
+      setError(errorMessage(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <Dialog title="Outgoing transfers" close={close}>
+      <p>
+        Queued clipboard transfers wait up to 24 hours. Uncertain means the
+        other device may already have received the content.
+      </p>
+      {error && <p role="alert">{error}</p>}
+      {rows.length === 0 && !error && <p>No offline transfer receipts.</p>}
+      <ul className="nearby">
+        {rows.map((row) => (
+          <li key={row.id}>
+            <span>
+              {devices.find((device) => device.id === row.peer)?.name ??
+                row.peer.slice(0, 12)}{" "}
+              · {row.state} · {row.id.slice(0, 8)}
+            </span>
+            {row.state === "Queued" && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void cancel(row.id)}
+              >
+                Cancel transfer
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
     </Dialog>
   );
 }

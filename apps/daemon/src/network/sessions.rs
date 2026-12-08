@@ -480,6 +480,31 @@ fn finish(activity: &Shared, key: ChannelKey, id: u64, result: Result<(), String
     activity.borrow_mut().sessions.finish(key, id, &reason);
 }
 
+#[cfg(target_os = "linux")]
+fn take_offline(
+    activity: &Shared,
+    session: &lan::TcpSession<'_>,
+) -> Option<(lyteboard_core::outbox::Attempt, Outgoing)> {
+    session.ensure_active().ok()?;
+    let state = activity.borrow();
+    let slot = state.outgoing_bulk.clone().try_acquire_owned().ok()?;
+    let (attempt, payload) = state
+        .outbox
+        .as_ref()
+        .ok()?
+        .begin(session.peer_key())
+        .ok()??;
+    let transfer = Outgoing::new(
+        attempt.id(),
+        0,
+        Arc::new(Batch {
+            payload: Arc::new(payload),
+            _slot: slot,
+        }),
+    );
+    Some((attempt, transfer))
+}
+
 async fn run_channel(
     activity: &Shared,
     mut session: lan::TcpSession<'_>,
@@ -489,6 +514,10 @@ async fn run_channel(
     let expires = Instant::now() + SESSION_LIFETIME;
     let mut pending: Option<Pending> = None;
     let mut incoming: Option<Incoming> = None;
+    let mut queued_tick = tokio::time::interval(std::time::Duration::from_secs(1));
+    queued_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    #[cfg(target_os = "linux")]
+    let mut offline_attempt: Option<lyteboard_core::outbox::Attempt> = None;
     loop {
         let deadline = expires
             .min(pending.as_ref().map_or(expires, Pending::deadline))
@@ -502,6 +531,18 @@ async fn run_channel(
                     activity.borrow_mut().sessions.acknowledge(job.id, Delivery::Failed("Automatic clipboard update expired.".into()));
                 } else {
                     pending = Some(start_transfer(&mut session, job).await?);
+                }
+            }
+            _ = queued_tick.tick(), if cfg!(target_os = "linux") && pending.is_none() => {
+                #[cfg(target_os = "linux")]
+                if let Some((attempt, transfer)) = take_offline(activity,&session) {
+                    if !attempt.can_send() {
+                        attempt.finish(lyteboard_protocol::ipc::network::OutboxState::Expired);
+                        continue;
+                    }
+                    offline_attempt = Some(attempt);
+                    session.send_bulk(BulkRecord::Begin(transfer.manifest())).await.map_err(lan_error)?;
+                    pending = Some(Pending::Bulk(transfer));
                 }
             }
             readable = session.wait_for_input() => {
@@ -541,6 +582,10 @@ async fn run_channel(
                         if expected != id {
                             return Err("Unexpected delivery acknowledgment.".into());
                         }
+                        #[cfg(target_os = "linux")]
+                        if let Some(attempt) = offline_attempt.take() {
+                            attempt.finish(lyteboard_protocol::ipc::network::OutboxState::Delivered);
+                        }
                         let history = activity.borrow().history.clone();
                         history.record(HistoryDirection::Sent, peer, content.payload()).await;
                         activity.borrow_mut().sessions.acknowledge(job, Delivery::Delivered);
@@ -550,6 +595,10 @@ async fn run_channel(
                             return Err("Unexpected peer error.".into());
                         };
                         pending = None;
+                        #[cfg(target_os = "linux")]
+                        if let Some(attempt) = offline_attempt.take() {
+                            attempt.finish(lyteboard_protocol::ipc::network::OutboxState::Failed);
+                        }
                         activity.borrow_mut().sessions.acknowledge(job, Delivery::Failed(failure_message(code).into()));
                     }
                     SessionEvent::Closed => return Ok(()),

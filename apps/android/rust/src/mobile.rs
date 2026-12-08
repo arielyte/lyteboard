@@ -121,12 +121,21 @@ pub struct HistoryItem {
 }
 
 #[derive(uniffi::Record)]
+pub struct Outgoing {
+    pub id: String,
+    pub device_id: String,
+    pub state: String,
+}
+
+#[derive(uniffi::Record)]
 pub struct Snapshot {
     pub id: String,
     pub devices: Vec<Device>,
     pub revoked_devices: Vec<Device>,
     pub pairing: PairState,
     pub send_status: String,
+    pub outgoing: Vec<Outgoing>,
+    pub outgoing_error: Option<String>,
     pub latest: Option<Received>,
 }
 
@@ -137,6 +146,8 @@ pub struct Mobile {
 }
 
 struct Engine {
+    #[cfg(target_os = "android")]
+    outbox: Result<lyteboard_core::outbox::Outbox, String>,
     endpoint: Endpoint,
     label: String,
     access: Box<dyn LanAccess>,
@@ -226,6 +237,7 @@ impl Mobile {
         Ok(Self {
             driver: Some((handle, done)),
             engine: Arc::new(Engine {
+                outbox: endpoint.open_outbox().map_err(|error| error.to_string()),
                 endpoint,
                 label,
                 access,
@@ -268,7 +280,31 @@ impl Mobile {
             .endpoint
             .trusted_devices()
             .map_err(|error| MobileError::message(error.to_string()))?;
+        #[cfg(target_os = "android")]
+        let outgoing = self
+            .engine
+            .outbox
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|queue| queue.rows().map_err(|error| error.to_string()))
+            .map(|rows| {
+                rows.into_iter()
+                    .map(|row| Outgoing {
+                        id: hex::encode(row.id),
+                        device_id: hex::encode(row.peer),
+                        state: row.state.label().into(),
+                    })
+                    .collect()
+            });
+        #[cfg(not(target_os = "android"))]
+        let outgoing: Result<Vec<Outgoing>, String> = Ok(Vec::new());
+        let (outgoing, outgoing_error) = match outgoing {
+            Ok(rows) => (rows, None),
+            Err(error) => (Vec::new(), Some(error)),
+        };
         Ok(Snapshot {
+            outgoing,
+            outgoing_error,
             revoked_devices: self
                 .engine
                 .endpoint
@@ -450,6 +486,25 @@ impl Mobile {
         }
         let peer = parse_pin(&device_id)?;
         let mut model = self.engine.model();
+        #[cfg(target_os = "android")]
+        {
+            if !self
+                .engine
+                .endpoint
+                .revoked_devices()
+                .map_err(|error| MobileError::message(error.to_string()))?
+                .iter()
+                .any(|device| device.noise_key == peer)
+            {
+                return Err(MobileError::message("Select a revoked device."));
+            }
+            self.engine
+                .outbox
+                .as_ref()
+                .map_err(|error| MobileError::message(error.clone()))?
+                .cancel_peer(peer)
+                .map_err(|error| MobileError::message(error.to_string()))?;
+        }
         self.engine
             .endpoint
             .forget_revoked(peer)
@@ -466,12 +521,87 @@ impl Mobile {
             .endpoint
             .revoke(peer)
             .map_err(|error| MobileError::message(error.to_string()))?;
+        #[cfg(target_os = "android")]
+        if let Ok(queue) = &self.engine.outbox {
+            let _ = queue.cancel_peer(peer);
+        }
         model.remove_peer(peer);
         model.hints.remove(&peer);
         if model.latest.as_ref().is_some_and(|entry| entry.1 == peer) {
             model.latest = None;
         }
         Ok(())
+    }
+
+    /// Returns a persistent receipt ID when the selected trusted device is offline.
+    pub fn send_manual(
+        &self,
+        device_id: String,
+        kind: Kind,
+        bytes: Vec<u8>,
+        online_only: bool,
+    ) -> Result<Option<String>, MobileError> {
+        #[cfg(target_os = "android")]
+        {
+            let peer = parse_pin(&device_id)?;
+            if self
+                .engine
+                .model()
+                .peers
+                .get(&peer)
+                .is_some_and(|peer| peer.state == Connection::Connected)
+            {
+                return self.send(device_id, kind, bytes).map(|()| None);
+            }
+            let bytes = Zeroizing::new(bytes);
+            if online_only {
+                return Err(MobileError::message(
+                    "This content can only be sent to an online device.",
+                ));
+            }
+            let payload = self
+                .handle()
+                .block_on(Payload::validate(kind.into(), bytes, None))
+                .map_err(|error| MobileError::message(error.to_string()))?;
+            let model = self.engine.model();
+            if !model.active || !self.engine.is_trusted(peer) {
+                return Err(MobileError::message(
+                    "Select a trusted device while Lyteboard is open.",
+                ));
+            }
+            self.engine
+                .outbox
+                .as_ref()
+                .map_err(|error| MobileError::message(error.clone()))?
+                .enqueue(peer, &payload, false)
+                .map(|id| Some(hex::encode(id)))
+                .map_err(|error| MobileError::message(error.to_string()))
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = online_only;
+            self.send(device_id, kind, bytes).map(|()| None)
+        }
+    }
+
+    pub fn cancel_outgoing(&self, id: String) -> Result<(), MobileError> {
+        #[cfg(target_os = "android")]
+        {
+            let mut transfer = [0; 16];
+            hex::decode_to_slice(id, &mut transfer)
+                .map_err(|_| MobileError::message("Invalid transfer ID."))?;
+            self.engine
+                .outbox
+                .as_ref()
+                .map_err(|error| MobileError::message(error.clone()))?
+                .cancel(transfer)
+                .map_err(|error| MobileError::message(error.to_string()))
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = id;
+            Err(MobileError::message("Offline queue requires Android."))
+        }
     }
 
     pub fn send(&self, device_id: String, kind: Kind, bytes: Vec<u8>) -> Result<(), MobileError> {
@@ -749,10 +879,13 @@ impl Engine {
         true
     }
 
-    fn delivered(&self, key: NoiseKey, payload: Payload) {
+    fn delivered(&self, key: NoiseKey, payload: Payload, live: bool) {
         let mut model = self.model();
         model.record(key, true, Arc::new(payload));
-        model.finish_send(key, "Delivered.");
+        // A queued attempt may finish while a foreground job waits for this session.
+        if live {
+            model.finish_send(key, "Delivered.");
+        }
     }
 }
 
@@ -760,4 +893,49 @@ fn parse_pin(id: &str) -> Result<NoiseKey, MobileError> {
     let mut key = [0; 32];
     hex::decode_to_slice(id, &mut key).map_err(|_| MobileError::message("Invalid device ID."))?;
     Ok(key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct NoLan;
+    impl LanAccess for NoLan {
+        fn is_on_link(&self, _: String) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn offline_ack_does_not_complete_a_waiting_foreground_send() {
+        let peer = [1; 32];
+        let engine = Engine {
+            #[cfg(target_os = "android")]
+            outbox: Err("unused".into()),
+            endpoint: Endpoint::new_lan(lyteboard_core::peer::DeviceIdentity::generate().unwrap()),
+            label: "Test".into(),
+            access: Box::new(NoLan),
+            model: Mutex::new(Model {
+                sending: Some(peer),
+                send_status: "Sending…".into(),
+                collect_history: true,
+                ..Model::default()
+            }),
+            outgoing: Arc::new(Semaphore::new(1)),
+            incoming: Arc::new(Semaphore::new(1)),
+            dialing: Semaphore::new(1),
+        };
+        engine.delivered(peer, Payload::text("Queued".into()).unwrap(), false);
+        {
+            let model = engine.model();
+            assert_eq!(model.sending, Some(peer));
+            assert_eq!(model.send_status, "Sending…");
+            assert_eq!(model.history.len(), 1);
+        }
+        engine.delivered(peer, Payload::text("Foreground".into()).unwrap(), true);
+        let model = engine.model();
+        assert_eq!(model.sending, None);
+        assert_eq!(model.send_status, "Delivered.");
+        assert_eq!(model.history.len(), 2);
+    }
 }

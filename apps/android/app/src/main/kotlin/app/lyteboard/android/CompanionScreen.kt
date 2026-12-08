@@ -162,8 +162,8 @@ internal fun CompanionScreen(model: PeerModel) = CompanionTheme(model.appearance
                             Muted(when {
                                 model.busy -> "Sending securely over the local network…"
                                 selected.isNotEmpty() -> "${selected.size} selected"
-                                online.isNotEmpty() -> "Choose recipients before sending."
-                                else -> "A paired device needs to be online."
+                                devices.isNotEmpty() -> "Choose recipients before sending."
+                                else -> "Pair a device before sending."
                             })
                             Button(
                                 onClick = {
@@ -171,13 +171,13 @@ internal fun CompanionScreen(model: PeerModel) = CompanionTheme(model.appearance
                                         .onSuccess { clip -> model.prepare { readClipboard(context, clip) } }
                                         .onFailure { model.report(it.message ?: "Clipboard access is unavailable.") }
                                 },
-                                enabled = online.isNotEmpty() && !model.busy,
+                                enabled = devices.isNotEmpty() && !model.busy,
                                 modifier = Modifier.fillMaxWidth(),
                             ) { Text("Send clipboard") }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(onClick = { compose = true }, enabled = online.isNotEmpty() && !model.busy,
+                                OutlinedButton(onClick = { compose = true }, enabled = devices.isNotEmpty() && !model.busy,
                                     modifier = Modifier.weight(1f)) { Text("Write text") }
-                                OutlinedButton(onClick = { image.launch(IMAGE_TYPES) }, enabled = online.isNotEmpty() && !model.busy,
+                                OutlinedButton(onClick = { image.launch(IMAGE_TYPES) }, enabled = devices.isNotEmpty() && !model.busy,
                                     modifier = Modifier.weight(1f)) { Text("Choose image") }
                             }
                         }
@@ -263,6 +263,20 @@ internal fun CompanionScreen(model: PeerModel) = CompanionTheme(model.appearance
                     }
                     item {
                         Panel {
+                            Text("Outgoing transfers", style = MaterialTheme.typography.titleSmall)
+                            snapshot?.outgoingError?.let { Muted(it) }
+                            if (snapshot?.outgoing.orEmpty().any { it.state == "Uncertain" }) {
+                                Muted("Uncertain means the other device may already have received the content.")
+                            }
+                            snapshot?.outgoing.orEmpty().forEach { row ->
+                                val name = devices.firstOrNull { it.id == row.deviceId }?.label ?: "Former device"
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("$name · ${row.state} · ${row.id.take(8)}")
+                                    if (row.state == "Queued") TextButton(onClick = {
+                                        model.operation { it.cancelOutgoing(row.id) }
+                                    }) { Text("Cancel transfer") }
+                                }
+                            }
                             Toggle("LAN discovery", "Find updated addresses for devices you already trust.", model.discover, model::setDiscovery)
                             OutlinedButton(onClick = { advanced = true }, enabled = devices.isNotEmpty() || snapshot?.revokedDevices.orEmpty().isNotEmpty()) { Text("Manage device connections") }
                             Muted("Transfers are encrypted end to end and stay on the local network. Lyteboard connects while open.")

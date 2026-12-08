@@ -66,15 +66,17 @@ Changes to limits require measured justification and explicit documentation.
 
 ## Offline delivery and desktop lifecycle
 
-**Planned for LAN-9B:** explicit manual transfers to offline trusted devices queue
+**Implemented in LAN-9B:** explicit manual transfers to offline trusted devices queue
 for up to 24 hours and survive restarts. The queue must have:
 
 - Encrypted persistent storage, protected keys and no plaintext fallback.
 - Bounded capacity, expiration and user cancellation, with clear status when a
-  transfer cannot be queued. Concrete limits are to be specified and tested in LAN-9B.
+  transfer cannot be queued. The current queue holds up to 32 per-recipient records
+  and 20 MiB of payload, with one persistent delivery in flight per profile.
 - Expiration measured from the original queue admission; restarts must not renew it.
 - Revocation that invalidates associated queued transfers. Forgetting a revocation
-  must not revive those transfers or restore trust.
+  must not revive those transfers or restore trust. The shared endpoint API requires
+  durable queue cancellation before forgetting; a queue storage error retains the block.
 - Delivery states that distinguish pending, confirmed delivery, failure, expiration,
   cancellation and uncertainty. Only an authenticated acceptance acknowledgment
   permits a confirmed-delivery claim.
@@ -82,10 +84,12 @@ for up to 24 hours and survive restarts. The queue must have:
 Unexpired eligible pending transfers resume when Lyteboard next runs, subject to
 current trust and supported Android lifecycle restrictions. Resume is not a promise
 of internet delivery, waking a stopped application or bypassing Android restrictions.
-A lost acknowledgment may mean the receiver already accepted content. LAN-9B must
-resolve retry/reconciliation behavior for such uncertainty before acceptance; it must
-not introduce blind replay or claim exactly-once delivery without evidence. Automatic
-clipboard synchronization remains outside this persistent queue.
+A lost acknowledgment may mean the receiver already accepted content. An attempt
+committed to dispatch becomes uncertain if authentication yields no matching receipt.
+Lyteboard does not retry these attempts automatically or guarantee exactly-once
+delivery. Automatic clipboard synchronization stays outside the persistent queue.
+See [DEV_STATE.md](DEV_STATE.md#lan-9b-persistent-offline-delivery) for platform
+limitations and remaining acceptance checks.
 
 **Planned for LAN-9C:** closing the desktop window stops the daemon unless automatic
 synchronization is enabled. A pending manual queue alone is not a reason to keep the
@@ -96,7 +100,7 @@ preserving the approved close rule and honest receipt states. Current daemon-sur
 window-close behavior is not the approved target lifecycle.
 
 The encrypted outgoing queue is distinct from optional history. Existing history is
-unencrypted at rest; the future queue's encryption must not be presented as encrypting
+unencrypted at rest; the queue's encryption must not be presented as encrypting
 that history. Any history-policy changes require their own security/privacy review.
 
 ## Networking, updates and diagnostics
@@ -166,8 +170,8 @@ Obtain owner approval of the design direction before implementing that redesign.
 | Pairing and trust | Encrypted LAN pairing, explicit code approvals, persistent revocation and LAN-8A confirmed tombstone recovery | Latest recovery dialogs and physical Android recovery acceptance remain pending |
 | Sharing | Linux manual text/image sharing, opt-in automatic sending/application; Android foreground sharing and Share integration | Latest Android Kotlin/generated bindings/APK generation remain blocked; historical device successes do not accept current changes |
 | Notifications | Incoming item feedback and manual copy exist in the interface | System notifications and configurable hidden-by-default notification previews belong to LAN-9C |
-| History | Opt-in persisted history, restore/resend, retention; unencrypted at rest | Explain its privacy limits; encrypted outgoing queue is separate planned work |
-| Offline delivery | No persistent 24-hour manual outgoing queue; current failed/unconfirmed sends are not automatically replayed | LAN-9B encrypted queue, capacity, expiration, cancellation, trust invalidation and uncertainty handling |
+| History | Opt-in persisted history, restore/resend, retention; unencrypted at rest | Explain its privacy limits. The encrypted outgoing queue is independent of history |
+| Offline delivery | LAN-9B encrypted 24-hour manual queue with cancellation, revocation handling and explicit uncertain receipts; live one-host Linux evidence | Desktop GUI and physical Android acceptance pending |
 | Desktop lifecycle | Daemon currently survives GUI close; tray and opt-in login controls exist | LAN-9C revised close rule and lifecycle acceptance, including a real login cycle |
 | Networking | LAN-9A Linux automatic physical/private LAN selection, scoped listener/discovery and advanced overrides; one-host live pairing/reconnect evidence | Ambiguous/unsupported topology needs explicit selection; physical phone/DHCP acceptance remains pending |
 | Reliability/bounds | LAN-8A live isolated KWin recovery/fresh-delivery checks; LAN-8B diagnostic bounds and receipt regressions | Remaining compositor/UI/device checks; LAN-11 measured reliability/performance acceptance |
@@ -186,7 +190,7 @@ correction as a native CI pass, or historical APK builds as generation of the la
 | LAN-8A | Existing reliability implementation and remaining acceptance checks; retain recorded live KWin evidence |
 | LAN-8B | IPC bounds and delivery receipt hardening; implemented with focused regression evidence, not blanket release acceptance |
 | LAN-9A | Implemented: automatic Linux networking with focused and one-host live evidence; remaining physical acceptance in DEV_STATE |
-| LAN-9B | Planned: encrypted persistent offline delivery |
+| LAN-9B | Implemented: encrypted persistent offline delivery, with live Linux evidence and remaining acceptance in DEV_STATE |
 | LAN-9C | Planned: notifications, revised daemon lifecycle, optional update checking and optional local diagnostics |
 | LAN-10A | Planned: functional and code-quality audit against this specification |
 | LAN-10B | Planned: security and privacy audit, including legacy protocol/identity compatibility |

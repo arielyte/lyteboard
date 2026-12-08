@@ -221,13 +221,16 @@ pub async fn run(client: &Client, command: Command) -> Result<(), CommandError> 
             }
         },
         Command::Send {
-            device: peer, text, ..
+            device: peer,
+            text,
+            online_only,
+            ..
         } => {
             let text = match text {
                 Some(text) => text,
                 None => read_stdin_text()?,
             };
-            send_text(client, peer, text).await?;
+            send_text(client, peer, text, online_only).await?;
         }
         Command::Received { limit } => {
             for offset in 0..usize::from(limit) {
@@ -340,17 +343,28 @@ fn read_stdin_text() -> Result<String, CommandError> {
         .map_err(|_| CommandError::Network("Standard input must contain UTF-8 text.".into()))
 }
 
-async fn send_text(client: &Client, peer: [u8; 32], text: String) -> Result<(), CommandError> {
-    let id = if text.len() > MAX_TEST_TEXT_BYTES {
+async fn send_text(
+    client: &Client,
+    peer: [u8; 32],
+    text: String,
+    online_only: bool,
+) -> Result<(), CommandError> {
+    let id = if (cfg!(target_os = "linux") && !online_only) || text.len() > MAX_TEST_TEXT_BYTES {
         let mut outcomes = client
-            .upload_bulk(
+            .upload_clipboard(
                 vec![hex::encode(peer)],
                 lyteboard_core::bulk::Media::Text,
                 text.as_bytes(),
+                !online_only,
             )
             .await?;
         match outcomes.pop() {
             Some(QueueOutcome::Queued(id)) => id,
+            Some(QueueOutcome::Offline(id)) => {
+                println!("Queued for offline delivery: {}", hex::encode(id));
+                return Ok(());
+            }
+
             Some(QueueOutcome::Error(error)) => return Err(CommandError::Network(error)),
             None => return Err(unexpected()),
         }

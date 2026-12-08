@@ -83,6 +83,7 @@ pub(crate) struct DeviceView {
 
 #[derive(Serialize)]
 pub(crate) struct DevicesView {
+    offline_delivery: bool,
     listener: ListenerView,
     devices: Vec<DeviceView>,
 }
@@ -125,7 +126,11 @@ pub(crate) async fn devices_snapshot() -> Result<DevicesView> {
             state: entry.state,
         }));
         if !more {
-            return Ok(DevicesView { listener, devices });
+            return Ok(DevicesView {
+                listener,
+                devices,
+                offline_delivery: cfg!(target_os = "linux"),
+            });
         }
     }
     Err(unexpected())
@@ -211,6 +216,7 @@ pub(crate) async fn remove_device(id: String) -> Result<()> {
 pub(crate) struct DeliveryView {
     id: String,
     pub(crate) error: Option<String>,
+    pub(crate) queued: bool,
 }
 
 #[tauri::command]
@@ -255,13 +261,22 @@ async fn send_from_clipboard(ids: Vec<String>) -> Result<Vec<DeliveryView>> {
     let recipients = recipients(ids)?;
     let client = client()?;
     client.ping().await.map_err(|error| error.to_string())?;
-    let (media, bytes) = Clipboard::for_session()
-        .map_err(|error| error.to_string())?
-        .read_content()
+    let clipboard = Clipboard::for_session().map_err(|error| error.to_string())?;
+    #[cfg(target_os = "linux")]
+    let (media, bytes, offline_allowed) = clipboard
+        .read_for_send()
         .await
         .map_err(|error| error.to_string())?;
+    #[cfg(target_os = "windows")]
+    let (media, bytes, offline_allowed) = {
+        let (media, bytes) = clipboard
+            .read_content()
+            .await
+            .map_err(|error| error.to_string())?;
+        (media, bytes, false)
+    };
     let outcomes = client
-        .upload_bulk(recipients.clone(), media, &bytes)
+        .upload_clipboard(recipients.clone(), media, &bytes, offline_allowed)
         .await
         .map_err(|error| error.to_string())?;
     drop(bytes);
@@ -284,14 +299,16 @@ async fn delivery_results(
     let mut results = Vec::with_capacity(recipients.len());
     let mut pending = Vec::new();
     for (index, (id, outcome)) in recipients.into_iter().zip(outcomes).enumerate() {
+        let queued = matches!(outcome, QueueOutcome::Offline(_));
         let error = match outcome {
             QueueOutcome::Queued(receipt) => {
                 pending.push((index, receipt));
                 Some("Delivery was not confirmed before the deadline.".into())
             }
+            QueueOutcome::Offline(_) => None,
             QueueOutcome::Error(error) => Some(connection_error(error)),
         };
-        results.push(DeliveryView { id, error });
+        results.push(DeliveryView { id, error, queued });
     }
     while !pending.is_empty() && Instant::now() < deadline {
         let mut waiting = Vec::new();
@@ -716,4 +733,42 @@ pub(crate) async fn automatic_network() -> Result<()> {
         Reply::Status { .. } => Ok(()),
         _ => Err(unexpected()),
     }
+}
+
+#[derive(Serialize)]
+pub(crate) struct OutgoingView {
+    id: String,
+    peer: String,
+    state: &'static str,
+}
+
+#[tauri::command]
+pub(crate) async fn outgoing_queue() -> Result<Vec<OutgoingView>> {
+    let client = client()?;
+    let mut rows = Vec::new();
+    loop {
+        let Reply::Outbox { entries, more } =
+            request(&client, Command::Outbox { offset: rows.len() }).await?
+        else {
+            return Err(unexpected());
+        };
+        if more && entries.is_empty() {
+            return Err(unexpected());
+        }
+        rows.extend(entries.into_iter().map(|row| OutgoingView {
+            id: hex::encode(row.id),
+            peer: hex::encode(row.peer),
+            state: row.state.label(),
+        }));
+        if !more {
+            return Ok(rows);
+        }
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn cancel_outgoing(id: String) -> Result<()> {
+    let mut transfer = [0; 16];
+    hex::decode_to_slice(id, &mut transfer).map_err(|_| "Invalid offline transfer ID.")?;
+    mutate(Command::CancelOutgoing { id: transfer }).await
 }

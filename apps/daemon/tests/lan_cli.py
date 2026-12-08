@@ -152,7 +152,9 @@ def main():
         for device in (alpha, beta, gamma):
             cleanup.callback(device.stop)
             device.start()
-            assert device.listener("status").startswith("127.0.0.1:")
+            # LAN-9A may select the physical LAN by default. The explicit
+            # listener below controls the topology for this test.
+            assert int(device.listener("status").rsplit(":", 1)[1]) > 0
         assert alpha.cli("daemon", "start") == "Daemon already running"
         host = args.multicast or "127.0.0.1"
         alpha_address, beta_address, gamma_address = (
@@ -219,7 +221,7 @@ def main():
             assert alpha_address not in beta.discovery()
         else:
             beta.cli("devices", "address", alpha_key, gamma_address)
-            assert beta.run("send", alpha_key, "wrong key", check=False).returncode != 0
+            assert beta.run("send", alpha_key, "wrong key", "--online-only", check=False).returncode != 0
             assert not beta.online(alpha_key)
             beta.cli("devices", "address", alpha_key, moved_address)
             gamma.cli("devices", "address", alpha_key, moved_address)
@@ -234,7 +236,7 @@ def main():
         assert "(1 active sessions)" in alpha.cli("network", "status")
         assert alpha.run("send", beta_key, "locally revoked", check=False).returncode != 0
         wait_for(lambda: "(0 active sessions)" in beta.cli("network", "status"))
-        rejected = beta.run("send", alpha_key, "revoked peer", check=False)
+        rejected = beta.run("send", alpha_key, "revoked peer", "--online-only", check=False)
         assert rejected.returncode != 0
         assert "revoked peer" not in alpha.cli("received")
         send(alpha, gamma, gamma_key, "Other session still works")
@@ -243,7 +245,7 @@ def main():
         alpha.env["LYTEBOARD_LISTEN_ADDR"] = moved_address
         alpha.start()
         assert set(alpha.devices()) == {"Gamma"}
-        assert beta.run("send", alpha_key, "still revoked", check=False).returncode != 0
+        assert beta.run("send", alpha_key, "still revoked", "--online-only", check=False).returncode != 0
         assert alpha.cli("ping") == "Pong"
 
         alpha.stop()

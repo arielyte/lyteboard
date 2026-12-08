@@ -51,7 +51,7 @@ pub struct Network {
 
 enum Operation {
     Control(Command),
-    Upload(Vec<NoiseKey>, Payload, OwnedSemaphorePermit),
+    Upload(Vec<NoiseKey>, Payload, OwnedSemaphorePermit, bool),
     Download(usize),
     DownloadReceived([u8; 16]),
 }
@@ -105,8 +105,10 @@ impl Network {
         peers: Vec<NoiseKey>,
         payload: Payload,
         slot: OwnedSemaphorePermit,
+        offline_allowed: bool,
     ) -> Reply {
-        self.control(Operation::Upload(peers, payload, slot)).await
+        self.control(Operation::Upload(peers, payload, slot, offline_allowed))
+            .await
     }
 
     pub async fn download(&self, offset: usize) -> Result<Option<Arc<Payload>>, String> {
@@ -133,11 +135,16 @@ impl Network {
 
     async fn dispatch(&self, operation: Operation) -> Result<Output, String> {
         let (tx, rx) = oneshot::channel();
+        let persistent_upload =
+            cfg!(target_os = "linux") && matches!(operation, Operation::Upload(.., true));
         if self.requests.try_send((operation, tx)).is_err() {
             return Err("LAN worker is unavailable or busy".into());
         }
         match timeout(Duration::from_secs(2), rx).await {
             Ok(Ok(reply)) => Ok(reply),
+            _ if persistent_upload => Err(
+                "Send confirmation was interrupted. Check Outgoing transfers and the recipient before trying again.".into(),
+            ),
             _ => Err("LAN worker is busy. Check credential protection and retry.".into()),
         }
     }
@@ -161,6 +168,8 @@ struct Worker {
 }
 
 struct Activity {
+    #[cfg(target_os = "linux")]
+    outbox: Result<lyteboard_core::outbox::Outbox, String>,
     network_epoch: Rc<()>,
     handshake_slots: Arc<Semaphore>,
     pair: Option<PairJob>,
@@ -243,6 +252,8 @@ impl Worker {
             auto_interface: None,
             network_problem: None,
             activity: Rc::new(RefCell::new(Activity {
+                #[cfg(target_os = "linux")]
+                outbox: Err("Offline queue is not initialized.".into()),
                 network_epoch: Rc::new(()),
                 handshake_slots: Arc::new(Semaphore::new(8)),
                 pair: None,
@@ -294,7 +305,7 @@ impl Worker {
                     if !response.is_closed() {
                         let reply = match operation {
                             Operation::Control(command) => Output::Control(self.command(command).await.unwrap_or_else(Reply::Error)),
-                            Operation::Upload(peers, payload, _slot) => Output::Control(self.upload(peers, payload).await.unwrap_or_else(Reply::Error)),
+                            Operation::Upload(peers, payload, _slot, offline_allowed) => Output::Control(self.upload(peers, payload, offline_allowed).await.unwrap_or_else(Reply::Error)),
                             Operation::Download(offset) => Output::Download(self.activity.borrow().inbox.payload(offset)),
                             Operation::DownloadReceived(id) => Output::Download(self.activity.borrow().inbox.by_id(id)),
                         };
@@ -310,14 +321,16 @@ impl Worker {
                         self.stop_discovery().await;
                     }
                 }
-                _ = scheduler.tick(), if self.listener.is_some() => {
+                _ = scheduler.tick(), if self.listener.is_some() || (cfg!(target_os = "linux") && self.endpoint.is_some()) => {
                     if Instant::now() >= refresh_networks {
                         self.activity.borrow_mut().networks = LocalNetworks::load();
                         #[cfg(target_os = "linux")]
-                        if self.automatic && let Some(endpoint) = self.endpoint.clone() { let _ = self.refresh_automatic(&endpoint).await; }
+                        if let Ok(queue) = &self.activity.borrow().outbox { let _ = queue.rows(); }
+                        #[cfg(target_os = "linux")]
+                        if self.listener.is_some() && self.automatic && let Some(endpoint) = self.endpoint.clone() { let _ = self.refresh_automatic(&endpoint).await; }
                         refresh_networks = Instant::now() + Duration::from_secs(5);
                     }
-                    if let Some(endpoint) = &self.endpoint {
+                    if self.listener.is_some() && let Some(endpoint) = &self.endpoint {
                         sessions::reconnect(&self.activity, endpoint);
                     }
                 }
@@ -358,6 +371,11 @@ impl Worker {
             .as_ref()
             .ok_or("Set LYTEBOARD_PROFILE to an absolute private data directory.")?;
         let endpoint = Rc::new(open_endpoint(path).map_err(storage_error)?);
+        #[cfg(target_os = "linux")]
+        {
+            self.activity.borrow_mut().outbox =
+                endpoint.open_outbox().map_err(|error| error.to_string());
+        }
         self.endpoint = Some(Rc::clone(&endpoint));
         Ok(endpoint)
     }
@@ -502,33 +520,61 @@ impl Worker {
         Ok(())
     }
 
-    async fn upload(&mut self, peers: Vec<NoiseKey>, payload: Payload) -> Result<Reply, String> {
+    async fn upload(
+        &mut self,
+        peers: Vec<NoiseKey>,
+        payload: Payload,
+        offline_allowed: bool,
+    ) -> Result<Reply, String> {
+        #[cfg(target_os = "linux")]
+        let endpoint = if offline_allowed {
+            let endpoint = self.ensure_endpoint()?;
+            // Durable admission needs identity and trust even when the listener cannot bind.
+            let _ = self.ensure_ready().await;
+            endpoint
+        } else {
+            self.ensure_ready().await?
+        };
+        #[cfg(target_os = "windows")]
         let endpoint = self.ensure_ready().await?;
-        let batch = self.activity.borrow().bulk_batch(payload)?;
+        let payload = Arc::new(payload);
+        let mut batch = None;
         let outcomes = peers
             .into_iter()
             .map(|peer| {
-                match sessions::queue_bulk(
-                    &self.activity,
-                    Rc::clone(&endpoint),
-                    peer,
-                    Arc::clone(&batch),
-                ) {
-                    Ok(id) => QueueOutcome::Queued(id),
-                    Err(error) => QueueOutcome::Error(
-                        error
-                            .chars()
-                            .take(48)
-                            .map(|ch| {
-                                if ch.is_ascii_graphic() || ch == ' ' {
-                                    ch
-                                } else {
-                                    '?'
-                                }
-                            })
-                            .collect(),
-                    ),
-                }
+                let result = (|| {
+                    if !endpoint.is_trusted(peer).map_err(peer_error)? {
+                        return Err("Device is not trusted.".into());
+                    }
+                    #[cfg(target_os = "linux")]
+                    if self.activity.borrow().sessions.state(peer)
+                        != lyteboard_protocol::ipc::network::ConnectionState::Online
+                    {
+                        if !offline_allowed {
+                            return Err("Offline. Clipboard privacy prevents queuing.".into());
+                        }
+                        let state = self.activity.borrow();
+                        return state
+                            .outbox
+                            .as_ref()
+                            .map_err(Clone::clone)?
+                            .enqueue(peer, &payload, false)
+                            .map(QueueOutcome::Offline)
+                            .map_err(|error| error.to_string());
+                    }
+                    let _ = offline_allowed;
+                    if batch.is_none() {
+                        batch = Some(self.activity.borrow().shared_batch(payload.clone())?);
+                    }
+                    sessions::queue_bulk(
+                        &self.activity,
+                        endpoint.clone(),
+                        peer,
+                        batch.as_ref().unwrap().clone(),
+                    )
+                    .map(QueueOutcome::Queued)
+                })();
+                result.unwrap_or_else(QueueOutcome::Error)
             })
             .collect();
         Ok(Reply::BulkQueued(outcomes))
@@ -727,6 +773,56 @@ impl Worker {
             return self.status();
         }
         match command {
+            Command::Outbox { offset } => {
+                return {
+                    #[cfg(target_os = "linux")]
+                    {
+                        self.ensure_endpoint()?;
+                        let state = self.activity.borrow();
+                        let entries = state
+                            .outbox
+                            .as_ref()
+                            .map_err(Clone::clone)?
+                            .rows()
+                            .map_err(|error| error.to_string())?;
+                        let more = entries.len() > offset.saturating_add(DEVICES_PER_PAGE);
+                        Ok(Reply::Outbox {
+                            entries: entries
+                                .into_iter()
+                                .skip(offset)
+                                .take(DEVICES_PER_PAGE)
+                                .collect(),
+                            more,
+                        })
+                    }
+                    #[cfg(target_os = "windows")]
+                    {
+                        let _ = offset;
+                        Err("Offline queue is unavailable on Windows.".into())
+                    }
+                };
+            }
+            Command::CancelOutgoing { id } => {
+                return {
+                    #[cfg(target_os = "linux")]
+                    {
+                        self.ensure_endpoint()?;
+                        self.activity
+                            .borrow()
+                            .outbox
+                            .as_ref()
+                            .map_err(Clone::clone)?
+                            .cancel(id)
+                            .map_err(|error| error.to_string())?;
+                        Ok(Reply::Ok)
+                    }
+                    #[cfg(target_os = "windows")]
+                    {
+                        let _ = id;
+                        Err("Offline queue is unavailable on Windows.".into())
+                    }
+                };
+            }
             Command::ClipboardSync(command) => return self.clipboard_sync(command).await,
             Command::LatestReceived => {
                 return Ok(Reply::LatestReceived(self.activity.borrow().inbox.latest()));
@@ -754,6 +850,8 @@ impl Worker {
             | Command::ListenAutomatic
             | Command::LatestReceived
             | Command::ClipboardPreferences
+            | Command::Outbox { .. }
+            | Command::CancelOutgoing { .. }
             | Command::SetClipboardPaused { .. }
             | Command::ClipboardAutoStatus
             | Command::ClipboardSync(_)
@@ -856,6 +954,24 @@ impl Worker {
                 if !confirmed {
                     return Err("Confirm forgetting this revocation. Fresh pairing and approval will still be required.".into());
                 }
+                #[cfg(target_os = "linux")]
+                {
+                    if !endpoint
+                        .revoked_devices()
+                        .map_err(peer_error)?
+                        .iter()
+                        .any(|device| device.noise_key == peer)
+                    {
+                        return Err("Select a revoked device.".into());
+                    }
+                    self.activity
+                        .borrow()
+                        .outbox
+                        .as_ref()
+                        .map_err(Clone::clone)?
+                        .cancel_peer(peer)
+                        .map_err(|error| error.to_string())?;
+                }
                 endpoint.forget_revoked(peer).map_err(peer_error)?;
                 let mut state = self.activity.borrow_mut();
                 state.pair = None;
@@ -908,6 +1024,10 @@ impl Worker {
             }
             Command::Remove { peer } => {
                 endpoint.revoke(peer).map_err(peer_error)?;
+                #[cfg(target_os = "linux")]
+                if let Ok(queue) = &self.activity.borrow().outbox {
+                    let _ = queue.cancel_peer(peer);
+                }
                 let mut state = self.activity.borrow_mut();
                 state.sessions.remove_peer(peer);
                 state.sync.remove(peer);
@@ -981,13 +1101,17 @@ impl Worker {
 
 impl Activity {
     fn bulk_batch(&self, payload: Payload) -> Result<Arc<Batch>, String> {
+        self.shared_batch(Arc::new(payload))
+    }
+
+    fn shared_batch(&self, payload: Arc<Payload>) -> Result<Arc<Batch>, String> {
         let slot = self
             .outgoing_bulk
             .clone()
             .try_acquire_owned()
             .map_err(|_| "Bulk sending is busy. Retry after the current transfers.")?;
         Ok(Arc::new(Batch {
-            payload: Arc::new(payload),
+            payload,
             _slot: slot,
         }))
     }

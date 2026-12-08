@@ -447,3 +447,113 @@ fn forgetting_revocations_persists_without_restoring_trust_and_frees_capacity() 
     assert!(!endpoint.is_trusted(keys[0]).unwrap());
     assert!(endpoint.forget_revoked(keys[0]).is_err());
 }
+
+#[test]
+fn outbox_restore_cancels_queued_content_after_durable_revocation() {
+    use crate::bulk::Payload;
+    use lyteboard_protocol::ipc::network::OutboxState;
+
+    let root = TempDir::new().unwrap();
+    let path = root.path().join("profile");
+    let mut credentials = EphemeralCredentials::default();
+    let endpoint = open(&path, &mut credentials).unwrap();
+    let peer = DeviceIdentity::generate().unwrap().noise_key();
+    {
+        let mut state = endpoint.state().unwrap();
+        state
+            .trust
+            .stage(
+                1,
+                TrustedDevice {
+                    route: peer,
+                    noise_key: peer,
+                    label: "Paired".into(),
+                    last_known_address: None,
+                },
+            )
+            .unwrap();
+        state.trust.activate(1).unwrap();
+    }
+    let outbox = endpoint.open_outbox().unwrap();
+    let id = outbox
+        .enqueue(peer, &Payload::text("Synthetic".into()).unwrap(), false)
+        .unwrap();
+    endpoint.revoke(peer).unwrap();
+    // Simulate a process exit between durable revocation and queue cleanup.
+    drop(outbox);
+    drop(endpoint);
+    credentials.failure = Some(|| CredentialError::Locked);
+    assert!(matches!(
+        open(&path, &mut credentials),
+        Err(StorageError::Credential(CredentialError::Locked))
+    ));
+    credentials.failure = None;
+    let endpoint = open(&path, &mut credentials).unwrap();
+    let outbox = endpoint.open_outbox().unwrap();
+    let rows = outbox.rows().unwrap();
+    assert_eq!((rows[0].id, rows[0].state), (id, OutboxState::Cancelled));
+    endpoint.forget_revoked(peer).unwrap();
+    assert!(outbox.begin(peer).unwrap().is_none());
+}
+
+#[test]
+fn forgetting_requires_durable_queue_cleanup_even_without_application_wrappers() {
+    use crate::bulk::Payload;
+    use lyteboard_protocol::ipc::network::OutboxState;
+
+    for fail_cleanup in [false, true] {
+        let root = TempDir::new().unwrap();
+        let path = root.path().join("profile");
+        let mut credentials = EphemeralCredentials::default();
+        let endpoint = open(&path, &mut credentials).unwrap();
+        let peer = DeviceIdentity::generate().unwrap().noise_key();
+        {
+            let mut state = endpoint.state().unwrap();
+            state
+                .trust
+                .stage(
+                    1,
+                    TrustedDevice {
+                        route: peer,
+                        noise_key: peer,
+                        label: "Peer".into(),
+                        last_known_address: None,
+                    },
+                )
+                .unwrap();
+            state.trust.activate(1).unwrap();
+        }
+        let queue = endpoint.open_outbox().unwrap();
+        let id = queue
+            .enqueue(peer, &Payload::text("Synthetic".into()).unwrap(), false)
+            .unwrap();
+        endpoint.revoke(peer).unwrap();
+        let record = path
+            .join("outbox")
+            .join(format!("{:032x}.box", u128::from_be_bytes(id)));
+        let saved = path.join("saved-ciphertext");
+        if fail_cleanup {
+            fs::rename(&record, &saved).unwrap();
+            fs::create_dir(&record).unwrap();
+            assert!(endpoint.forget_revoked(peer).is_err());
+            assert_eq!(endpoint.revoked_devices().unwrap().len(), 1);
+            assert!(queue.begin(peer).is_err());
+            fs::remove_dir(&record).unwrap();
+            fs::rename(&saved, &record).unwrap();
+        } else {
+            endpoint.forget_revoked(peer).unwrap();
+            assert_eq!(queue.rows().unwrap()[0].state, OutboxState::Cancelled);
+        }
+        drop(queue);
+        drop(endpoint);
+        let endpoint = open(&path, &mut credentials).unwrap();
+        assert!(!endpoint.is_trusted(peer).unwrap());
+        assert_eq!(
+            endpoint.revoked_devices().unwrap().len(),
+            usize::from(fail_cleanup)
+        );
+        let queue = endpoint.open_outbox().unwrap();
+        assert!(queue.begin(peer).unwrap().is_none());
+        assert_eq!(queue.rows().unwrap()[0].state, OutboxState::Cancelled);
+    }
+}

@@ -59,6 +59,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             revoked_devices,
             forget_revoked,
             send_clipboard,
+            outgoing_queue,
+            cancel_outgoing,
             pair_invite,
             pair_import,
             pair_status,

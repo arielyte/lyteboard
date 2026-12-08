@@ -116,7 +116,18 @@ impl Client {
         media: lyteboard_protocol::peer::Media,
         bytes: &[u8],
     ) -> Result<Vec<network::QueueOutcome>, ClientError> {
-        local::upload(&self.endpoint, peers, media, bytes).await
+        local::upload(&self.endpoint, peers, media, bytes, true).await
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    pub async fn upload_clipboard(
+        &self,
+        peers: Vec<String>,
+        media: lyteboard_protocol::peer::Media,
+        bytes: &[u8],
+        offline_allowed: bool,
+    ) -> Result<Vec<network::QueueOutcome>, ClientError> {
+        local::upload(&self.endpoint, peers, media, bytes, offline_allowed).await
     }
 
     #[cfg(any(target_os = "linux", target_os = "windows"))]

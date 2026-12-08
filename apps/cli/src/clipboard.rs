@@ -19,6 +19,10 @@ use crate::{
 
 #[derive(Subcommand)]
 pub enum ClipboardCommand {
+    /// List offline delivery receipts without clipboard content.
+    Queue,
+    /// Cancel an offline transfer that has not started.
+    Cancel { id: String },
     /// Send the current clipboard text or image to one or more paired devices.
     Send {
         #[arg(required = true, value_parser = parse_key)]
@@ -70,6 +74,43 @@ pub enum AutoMode {
 
 pub async fn run(client: &Client, command: ClipboardCommand) -> Result<(), CommandError> {
     match command {
+        ClipboardCommand::Queue => {
+            let mut offset = 0;
+            loop {
+                let Reply::Outbox { entries, more } =
+                    request(client, Request::Outbox { offset }).await?
+                else {
+                    return Err(unexpected());
+                };
+                offset += entries.len();
+                for row in entries {
+                    println!(
+                        "{}\t{}\t{}\t{}",
+                        hex::encode(row.id),
+                        hex::encode(row.peer),
+                        row.state.label(),
+                        row.created
+                    );
+                }
+                if !more {
+                    break;
+                }
+            }
+            Ok(())
+        }
+        ClipboardCommand::Cancel { id } => {
+            let mut transfer = [0; 16];
+            hex::decode_to_slice(id, &mut transfer)
+                .map_err(|_| CommandError::Network("Invalid offline transfer ID.".into()))?;
+            if !matches!(
+                request(client, Request::CancelOutgoing { id: transfer }).await?,
+                Reply::Ok
+            ) {
+                return Err(unexpected());
+            }
+            println!("Cancelled");
+            Ok(())
+        }
         ClipboardCommand::Send { devices } => send_clipboard(client, devices).await,
         ClipboardCommand::Copy { index } => {
             let clipboard = Clipboard::for_session().map_err(clipboard_error)?;
@@ -174,9 +215,18 @@ pub fn selection(mut peers: Vec<[u8; 32]>) -> Result<Vec<[u8; 32]>, CommandError
 async fn send_clipboard(client: &Client, peers: Vec<[u8; 32]>) -> Result<(), CommandError> {
     let peers = selection(peers)?;
     let clipboard = Clipboard::for_session().map_err(clipboard_error)?;
-    let (media, bytes) = clipboard.read_content().await.map_err(clipboard_error)?;
+    #[cfg(target_os = "linux")]
+    let (media, bytes, offline_allowed) =
+        clipboard.read_for_send().await.map_err(clipboard_error)?;
+    #[cfg(target_os = "windows")]
+    let (media, bytes, offline_allowed) = {
+        let (media, bytes) = clipboard.read_content().await.map_err(clipboard_error)?;
+        (media, bytes, false)
+    };
     let keys = peers.iter().map(hex::encode).collect();
-    let outcomes = client.upload_bulk(keys, media, &bytes).await?;
+    let outcomes = client
+        .upload_clipboard(keys, media, &bytes, offline_allowed)
+        .await?;
     drop(bytes);
     report_deliveries(client, peers, outcomes).await
 }
@@ -191,10 +241,19 @@ pub async fn report_deliveries(
         return Err(unexpected());
     }
     let mut delivered = 0;
+    let mut queued = 0;
     let mut pending = Vec::new();
     for (peer, outcome) in peers.into_iter().zip(outcomes) {
         match outcome {
             QueueOutcome::Queued(id) => pending.push((peer, id)),
+            QueueOutcome::Offline(id) => {
+                queued += 1;
+                println!(
+                    "{}: Queued for offline delivery: {}",
+                    hex::encode(peer),
+                    hex::encode(id)
+                );
+            }
             QueueOutcome::Error(error) => eprintln!("{}: {error}", hex::encode(peer)),
         }
     }
@@ -224,7 +283,7 @@ pub async fn report_deliveries(
         eprintln!("{}: delivery was not confirmed in time.", hex::encode(peer));
     }
     println!("Clipboard delivered to {delivered}/{total} devices");
-    if delivered == total {
+    if delivered + queued == total {
         Ok(())
     } else {
         Err(CommandError::Network(

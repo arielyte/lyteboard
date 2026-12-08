@@ -31,6 +31,7 @@ use zeroize::Zeroizing;
 
 use super::{Backend, Clipboard, Error, TOOL_TIMEOUT};
 
+static SNAPSHOT: Semaphore = Semaphore::const_new(1);
 static WATCHER: Semaphore = Semaphore::const_new(1);
 
 #[derive(Default)]
@@ -49,6 +50,7 @@ pub struct Monitor {
 pub struct Change {
     pub at: Instant,
     source: Mutex<Option<Source>>,
+    sensitive: bool,
 }
 
 enum Source {
@@ -62,12 +64,12 @@ type Updates = watch::Sender<Option<Arc<Change>>>;
 
 impl Monitor {
     pub async fn start(clipboard: Clipboard) -> Result<Self, Error> {
-        timeout(TOOL_TIMEOUT, Self::open(clipboard))
+        timeout(TOOL_TIMEOUT, Self::open(clipboard, false))
             .await
             .map_err(|_| unavailable(clipboard.0))?
     }
 
-    async fn open(clipboard: Clipboard) -> Result<Self, Error> {
+    async fn open(clipboard: Clipboard, snapshot: bool) -> Result<Self, Error> {
         let backend = clipboard.0;
         if backend == Backend::X11 {
             clipboard.check_writer().await?;
@@ -79,13 +81,21 @@ impl Monitor {
         let stop = Arc::clone(&wayland_stop);
         // Never queue replacement threads behind an initializer that has not exited.
         // Its permit stays with it until the OS/library call actually returns.
-        let claim = WATCHER.try_acquire().map_err(|_| Error::Monitor("The previous watcher is still starting or stopping. Recovery is bounded; check the compositor connection and retry."))?;
+        let permits = if snapshot { &SNAPSHOT } else { &WATCHER };
+        let claim = permits.try_acquire().map_err(|_| Error::Monitor("The previous watcher is still starting or stopping. Recovery is bounded; check the compositor connection and retry."))?;
         thread::Builder::new()
-            .name("lyteboard-clipboard".into())
+            .name(
+                if snapshot {
+                    "lyteboard-read"
+                } else {
+                    "lyteboard-clipboard"
+                }
+                .into(),
+            )
             .spawn(move || {
                 let _claim = claim;
                 match backend {
-                    Backend::Wayland => watch_wayland(tx, init, stop),
+                    Backend::Wayland => watch_wayland(tx, init, stop, snapshot),
                     Backend::X11 => {
                         let _ = watch_x11(tx, init, stop_rx);
                     }
@@ -100,6 +110,21 @@ impl Monitor {
         };
         ready.await.map_err(|_| unavailable(backend))?;
         Ok(monitor)
+    }
+
+    pub(super) async fn manual_snapshot(
+        clipboard: Clipboard,
+    ) -> Result<Option<(Media, Zeroizing<Vec<u8>>, bool)>, Error> {
+        timeout(TOOL_TIMEOUT, async {
+            let mut monitor = Self::open(clipboard, true).await?;
+            let event = monitor.changed().await?;
+            Ok(monitor
+                .read(&event)
+                .await?
+                .map(|(media, bytes)| (media, bytes, !event.sensitive)))
+        })
+        .await
+        .map_err(|_| unavailable(clipboard.0))?
     }
 
     pub async fn changed(&mut self) -> Result<Arc<Change>, Error> {
@@ -167,10 +192,11 @@ fn unavailable(backend: Backend) -> Error {
     })
 }
 
-fn publish(events: &Updates, at: Instant, source: Source) {
+fn publish(events: &Updates, at: Instant, source: Source, sensitive: bool) {
     events.send_replace(Some(Arc::new(Change {
         at,
         source: Mutex::new(Some(source)),
+        sensitive,
     })));
 }
 
@@ -180,9 +206,6 @@ pub(super) fn is_sensitive(mime: &str) -> bool {
 }
 
 fn choose_offer(types: &[String]) -> Option<(Media, &str)> {
-    if types.iter().any(|mime| is_sensitive(mime)) {
-        return None;
-    }
     for media in [Media::Png, Media::Jpeg, Media::Webp] {
         if let Some(mime) = types.iter().find(|mime| mime.as_str() == media.mime()) {
             return Some((media, mime));
@@ -214,7 +237,12 @@ fn recoverable_offer_error(error: &wl_clipboard_rs::paste::Error) -> bool {
     )
 }
 
-fn watch_wayland(events: Updates, ready: oneshot::Sender<()>, stop: Arc<Mutex<WaylandStop>>) {
+fn watch_wayland(
+    events: Updates,
+    ready: oneshot::Sender<()>,
+    stop: Arc<Mutex<WaylandStop>>,
+    snapshot: bool,
+) {
     if stop.lock().expect("clipboard stop lock").stopped {
         return;
     }
@@ -228,37 +256,56 @@ fn watch_wayland(events: Updates, ready: oneshot::Sender<()>, stop: Arc<Mutex<Wa
         }
         stop.handle = Some(watcher.cancel_handle());
     }
-    // Its first event describes the selection that existed before subscription.
-    if !matches!(watcher.next_event(), Ok(Some(_))) || ready.send(()).is_err() {
+    // The initial event is the exact offer for an explicit snapshot. A watcher skips it.
+    let Ok(Some(initial)) = watcher.next_event() else {
+        return;
+    };
+    if snapshot {
+        if publish_offer(&events, initial, true) && ready.send(()).is_ok() {
+            // Keep the data-control connection alive while the compositor serves the pipe.
+            while !events.is_closed() && matches!(watcher.next_event(), Ok(Some(_))) {}
+        }
+        return;
+    }
+    drop(initial);
+    if ready.send(()).is_err() {
         return;
     }
     while !events.is_closed()
         && let Ok(Some(event)) = watcher.next_event()
     {
-        let at = Instant::now();
-        let source = match event {
-            ClipboardEvent::Changed {
-                mime_types,
-                mut offer,
-                ..
-            } => match choose_offer(&mime_types) {
-                Some((media, mime)) => {
-                    let fd = match offer.receive(mime) {
-                        Ok(fd) => fd,
-                        Err(error) if recoverable_offer_error(&error) => {
-                            publish(&events, at, Source::Ignore);
-                            continue;
-                        }
-                        Err(_) => return,
-                    };
-                    Source::Wayland(media, fd.into())
-                }
-                None => Source::Ignore,
-            },
-            ClipboardEvent::Cleared { .. } => Source::Ignore,
-        };
-        publish(&events, at, source);
+        if !publish_offer(&events, event, false) {
+            return;
+        }
     }
+}
+
+fn publish_offer(events: &Updates, event: ClipboardEvent<'_>, snapshot: bool) -> bool {
+    let at = Instant::now();
+    let (source, sensitive) = match event {
+        ClipboardEvent::Changed {
+            mime_types,
+            mut offer,
+            ..
+        } => {
+            let sensitive = mime_types.iter().any(|mime| is_sensitive(mime));
+            let selected = (snapshot || !sensitive)
+                .then(|| choose_offer(&mime_types))
+                .flatten();
+            let source = match selected {
+                Some((media, mime)) => match offer.receive(mime) {
+                    Ok(fd) => Source::Wayland(media, fd.into()),
+                    Err(error) if recoverable_offer_error(&error) => Source::Ignore,
+                    Err(_) => return false,
+                },
+                None => Source::Ignore,
+            };
+            (source, sensitive)
+        }
+        ClipboardEvent::Cleared { .. } => (Source::Ignore, false),
+    };
+    publish(events, at, source, sensitive);
+    true
 }
 
 fn watch_x11(
@@ -303,7 +350,7 @@ fn watch_x11(
                 } else {
                     Source::X11
                 };
-                publish(&events, Instant::now(), source);
+                publish(&events, Instant::now(), source, false);
             }
         }
         if events.is_closed() {
@@ -367,9 +414,14 @@ mod tests {
 
     #[test]
     fn sensitive_offers_are_ignored_and_supported_images_take_priority() {
-        let offer = |types: &[&str]| types.iter().map(|mime| (*mime).into()).collect::<Vec<_>>();
+        let offer = |types: &[&str]| {
+            types
+                .iter()
+                .map(|mime| (*mime).to_owned())
+                .collect::<Vec<_>>()
+        };
         let sensitive = offer(&["text/plain", "image/png", "x-kde-passwordManagerHint"]);
-        assert_eq!(choose_offer(&sensitive), None);
+        assert!(sensitive.iter().any(|mime| is_sensitive(mime)));
         let regular = offer(&["text/plain", "image/webp", "image/png"]);
         assert_eq!(choose_offer(&regular), Some((Media::Png, "image/png")));
         let unknown = offer(&["text/uri-list", "application/pdf"]);

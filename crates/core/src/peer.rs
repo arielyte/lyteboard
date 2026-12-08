@@ -71,6 +71,8 @@ pub enum Error {
 }
 
 pub struct Endpoint {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    outbox: std::sync::OnceLock<Result<crate::outbox::Outbox, crate::outbox::Error>>,
     identity: DeviceIdentity,
     origin: Option<Origin>,
     state: Mutex<State>,
@@ -82,6 +84,8 @@ impl Endpoint {
             identity,
             origin: Some(origin),
             state: Mutex::default(),
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            outbox: std::sync::OnceLock::new(),
         }
     }
 
@@ -90,6 +94,8 @@ impl Endpoint {
             identity,
             origin: None,
             state: Mutex::default(),
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            outbox: std::sync::OnceLock::new(),
         }
     }
 
@@ -142,7 +148,21 @@ impl Endpoint {
     }
     /// Remove only an explicit revocation. Trust remains absent until fresh pairing.
     pub fn forget_revoked(&self, route: RouteId) -> Result<(), Error> {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let queue = self.outbox_before_forgetting()?;
         let mut state = self.state()?;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if let Some(queue) = queue {
+            if !state
+                .trust
+                .revoked_devices()
+                .iter()
+                .any(|peer| peer.route == route)
+            {
+                return Err(Error::Untrusted);
+            }
+            queue.cancel_peer(route).map_err(|_| Error::Unavailable)?;
+        }
         state.trust.forget_revoked(&route)?;
         state.disconnect(route);
         state.clear_invite(); // previously published invitations must not authorize recovery
@@ -175,7 +195,13 @@ impl Endpoint {
 
     /// Explicitly discard a binding, for example before re-pairing after an interrupted commit.
     pub fn forget(&self, route: RouteId) -> Result<(), Error> {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let queue = self.outbox_before_forgetting()?;
         let mut state = self.state()?;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if let Some(queue) = queue {
+            queue.cancel_peer(route).map_err(|_| Error::Unavailable)?;
+        }
         state.trust.forget(&route)?;
         state.disconnect(route);
         Ok(())
@@ -391,5 +417,45 @@ impl Drop for Lease<'_> {
         if let Ok(mut state) = self.endpoint.state() {
             state.release(self.id);
         }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+impl Endpoint {
+    // Open before taking the trust lock: startup reconciliation also reads trust.
+    // Keep the block durable if queue cleanup cannot be committed.
+    fn outbox_before_forgetting(&self) -> Result<Option<crate::outbox::Outbox>, Error> {
+        if !self.state()?.trust.has_persistent_storage() {
+            return Ok(None);
+        }
+        self.open_outbox().map(Some).map_err(|_| Error::Unavailable)
+    }
+
+    /// Domain-separated storage key derived from the existing platform-protected secret.
+    pub fn open_outbox(&self) -> Result<crate::outbox::Outbox, crate::outbox::Error> {
+        self.outbox.get_or_init(|| self.load_outbox()).clone()
+    }
+
+    fn load_outbox(&self) -> Result<crate::outbox::Outbox, crate::outbox::Error> {
+        let dir = self
+            .state()
+            .and_then(|state| state.trust.outbox_dir())
+            .map_err(|_| crate::outbox::Error::Unavailable)?;
+        let mut key = zeroize::Zeroizing::new([0; 32]);
+        hkdf::Hkdf::<sha2::Sha256>::new(Some(&self.noise_key()), self.identity.noise_secret())
+            .expand(b"Lyteboard local outgoing queue encryption v1", &mut *key)
+            .map_err(|_| crate::outbox::Error::Unavailable)?;
+        let queue = crate::outbox::Outbox::open(dir, key)?;
+        // A process can stop after trust is revoked but before queue cleanup finishes.
+        for row in queue.rows()? {
+            if row.state == lyteboard_protocol::ipc::network::OutboxState::Queued
+                && !self
+                    .is_trusted(row.peer)
+                    .map_err(|_| crate::outbox::Error::Unavailable)?
+            {
+                queue.cancel(row.id)?;
+            }
+        }
+        Ok(queue)
     }
 }

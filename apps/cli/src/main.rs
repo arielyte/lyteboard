@@ -59,6 +59,9 @@ enum Command {
         /// Read UTF-8 text from standard input, up to 1 MiB.
         #[arg(long)]
         stdin: bool,
+        /// Attempt immediate delivery without saving an offline copy.
+        #[arg(long)]
+        online_only: bool,
     },
     /// Share or apply Linux clipboard text and images.
     #[cfg(any(target_os = "linux", target_os = "windows"))]

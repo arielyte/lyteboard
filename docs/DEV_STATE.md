@@ -7,8 +7,7 @@ Lyteboard is a LAN-only clipboard-sharing project with a shared Rust core, Tauri
 [PRODUCT_SPEC.md](PRODUCT_SPEC.md) is the authoritative approved product specification.
 This handoff records implementation and evidence. Its checkpoint sections below are
 historical: later evidence supersedes earlier limitations, and the product spec defines
-future requirements without changing current application behavior. No planned feature
-was implemented as part of this documentation update. The repository MIT license is unchanged.
+requirements across the roadmap. The repository MIT license is unchanged.
 
 Official initial release scope is Arch Linux/CachyOS with KDE Plasma, primarily
 Wayland, plus Android. v0.1.0 is personal-use-first, with occasional maintenance,
@@ -23,7 +22,7 @@ and signing requirements.
 | LAN-8A | Reliability implementation and remaining acceptance checks | Implemented; isolated live KWin recovery passed; latest Android/UI/device checks remain open |
 | LAN-8B | IPC bounds and delivery receipt hardening | Implemented with focused tests; see evidence below |
 | LAN-9A | Automatic networking | Implemented with focused and one-host Linux evidence; physical acceptance pending |
-| LAN-9B | Persistent offline delivery | Planned; encrypted queue, bounded capacity, 24-hour expiration, cancellation and revocation invalidation |
+| LAN-9B | Persistent offline delivery | Implemented with live Linux and Rust regression evidence; desktop GUI and physical Android acceptance pending |
 | LAN-9C | Notifications, daemon lifecycle and optional update checking | Planned; also optional detailed local diagnostics |
 | LAN-10A | Functional and code-quality audit | Planned |
 | LAN-10B | Security and privacy audit | Planned; includes legacy protocol/identity compatibility review |
@@ -35,17 +34,16 @@ and signing requirements.
 
 Key differences between current behavior and the approved target:
 
-- Current manual sends do not persist offline for 24 hours. LAN-9B adds that encrypted
-  queue and resume-on-next-run behavior; automatic sync must never enter it. Uncertain
-  in-flight delivery must not gain blind replay or an unjustified success receipt.
+- Manual sends to offline trusted devices now use the LAN-9B encrypted queue on
+  Linux and in the foreground Android implementation. Android device acceptance
+  and the compatibility limits are documented below.
 - Current GUI close leaves the daemon running. LAN-9C must instead stop it on window
   close unless automatic synchronization is enabled, while retaining unexpired queue
   items for the next run. Tray/pause/application-only interactions need specification
   and acceptance in that stage.
 - Incoming interface feedback/copy actions exist; system notifications with configurable,
   hidden-by-default previews are still planned. Auto-apply/history remain off by default.
-- Current loopback/manual listener setup is not safe automatic LAN configuration.
-  GitHub update notifications, detailed sensitive-content-free local logs, final smoky
+- GitHub update notifications, detailed sensitive-content-free local logs, final smoky
   restrained UI styling and downloadable release packaging are planned, not accepted.
 
 Open verification is preserved: current Android Kotlin/generated-binding integration
@@ -1349,3 +1347,150 @@ monochrome glass aesthetic, and obtain owner approval of the design direction be
 implementation. No visual redesign was performed in LAN-9A; advanced controls were
 only placed behind the existing Settings flow. Offline queues, new transfer features,
 performance rewrites and legacy cryptographic review remain outside this phase.
+
+## LAN-9B persistent offline delivery
+
+An explicit manual text or image send to a trusted offline device creates a
+per-recipient receipt with a stable random transfer ID. The same ID is used by the
+existing authenticated bulk transport. Linux exposes receipts in Devices →
+Outgoing transfers, and through `lyteboard clipboard queue` and
+`lyteboard clipboard cancel TRANSFER_ID`. Android uses Settings → Outgoing
+transfers and can resume only while the companion is open. Automatic sync and
+live-only sends bypass the queue. History remains optional and separate; history
+resends are live-only because saved entries lack clipboard privacy provenance.
+
+### Storage and delivery
+
+- The queue uses private per-profile files and a sidecar lock. XChaCha20-Poly1305
+  authenticates and encrypts payload and metadata, with a fresh nonce per write
+  and the record name bound as associated data. HKDF-SHA256 derives a separate
+  key from the existing protected identity, backed by Secret Service on Linux
+  and an Android Keystore-protected credential on Android. There is no plaintext
+  fallback. Unavailable credentials, corrupt records and uncertain writes fail
+  closed. Corrupt records are retained for diagnosis, and queue errors contain no
+  payloads or keys.
+- Synced atomic replacement protects a record across crashes. The profile admits
+  up to 32 records and 20 MiB of queued payload, with one persistent send in
+  flight. Existing payload/image limits apply. Records expire 24 hours after
+  admission, including after restart. The next queue scan also expires records
+  dated later than the current clock. Terminal records drop the payload and
+  older terminal receipts can be evicted under count pressure. Cancellation
+  applies to waiting items. Startup reconciles saved records against durable
+  trust, including if the previous process exited mid-revocation. Explicit
+  tombstone recovery never resumes a cancelled transfer.
+- A matching authenticated ACK confirms delivery. A matching authenticated
+  rejection reports Failed. Dispatch commits Sending before emitting the first
+  payload frame. A crash, displacement, interruption or missing ACK from that
+  point leaves Uncertain, with no automatic replay. There is a conservative
+  uncertainty window even if the first frame never left. Waiting entries can
+  resume after reconnect, and current trust and expiration are checked at
+  dispatch. No wire change, receiver persistence, receiver upgrade, or
+  exactly-once guarantee is required. Update the local daemon, CLI and GUI
+  together for the new IPC operations. Windows retains live-only delivery.
+- Linux checks the Wayland privacy marker on the offer used for the clipboard
+  read. Legacy/X11 clipboard sources without a verified offer remain live-only.
+  Android honors available Clipboard/Share sensitivity flags. Sources that omit
+  privacy flags cannot be identified as sensitive by Lyteboard. The queue does
+  not hide record counts or approximate encrypted sizes from an observer with
+  directory access. Deletion provides neither secure erase nor rollback
+  protection against restoration of older local backups. An authorized
+  process with access to the unlocked identity can derive the queue key.
+  Persistence runs on existing execution paths; latency measurement is
+  deferred to LAN-11.
+
+### Verification and remaining acceptance
+
+#### Final continuation verification — 2026-12-08
+
+Reviewed the preserved uncommitted LAN-9B implementation and final Android, desktop,
+daemon and IPC edits. No peer wire format or receiver upgrade was introduced.
+Two corrections were required:
+
+- Shared `Endpoint::forget_revoked` and `Endpoint::forget` now require durable queue
+  cleanup before removing a persistent binding. Application wrappers already gated
+  revoked-device recovery, but direct core callers could previously bypass cleanup
+  and re-pair with old queued records still present. Cleanup failure keeps the
+  tombstone, poisons queue access, and cannot restore eligibility after restart.
+  A regression exercises both successful cleanup and a blocked atomic replacement,
+  then reopens the profile and verifies no dispatch is possible.
+- Android offline ACK/rejection handling no longer completes a foreground send
+  waiting on the same session. Persistent receipts and confirmed outgoing history
+  still update independently. A host Rust regression verifies that an offline ACK
+  preserves the waiting foreground status until its own completion.
+
+Verified final production changes with:
+
+- `cargo test --locked -p lyteboard-core -p lyteboard-protocol -p lyteboard-daemon
+  -p lyteboard-android`: **111 passed**, zero failures (35 core unit, 25 core LAN/
+  pairing integration, 20 daemon unit, 13 daemon IPC integration, 17 protocol,
+  one mobile unit). Subsequently added a clock-rollback/read-failure queue regression;
+  `cargo test --locked -p lyteboard-core outbox`: **6 passed**, zero failures.
+  This covers 112 distinct tests across these runs. Initial sandbox tests were blocked
+  by socket EPERM and synthetic ownership; host reruns passed without weakening checks.
+- Rebuilt daemon/CLI after the core correction. All four live harnesses passed:
+  `offline_delivery_cli.py`, `lan_cli.py`, `automatic_network_cli.py`, and
+  `lan8a_stabilization.py`. These reconfirmed the offline queue and LAN-8A/8B/9A
+  regressions with disposable profiles, isolated keyrings, real TCP and nested KWin.
+- Linux workspace all-target Clippy, Windows GNU workspace all-target Clippy, and
+  Android ARM64 all-target Rust Clippy passed with `--locked` and `-D warnings`.
+  Linux Clippy was rerun after the additional queue test.
+- Desktop `npm run lint`, `npm run format:check`, and `npm run build` passed;
+  build includes both TypeScript checks. `cargo fmt --all -- --check` and
+  `git diff --check` passed.
+
+Static Kotlin-to-UniFFI review checked `sendManual`'s nullable receipt result and
+`onlineOnly` Boolean, `cancelOutgoing`, Snapshot outgoing/error fields, generated
+camel-case naming, and Gradle's binding-generation dependency. Clipboard and Share
+sensitivity flags follow the content into online-only handling; history resends are
+also online-only. **Static inspection is not Kotlin compilation verification.**
+The known missing Gradle distribution and Android SDK platforms/build tools remain
+blockers; identical blocked Gradle attempts were not repeated. No current APK build,
+physical Android acceptance, desktop GUI interaction, native Windows execution or
+Windows CI confirmation is claimed. Existing limits on clipboard privacy indicators,
+Android foreground operation, local backup rollback and wall-clock trust still apply.
+LAN-9B is ready for commit with these explicit platform acceptance limitations;
+no commit/push was performed and LAN-9C was not started.
+
+The evidence below describes the interrupted predecessor checkpoint; the dated final
+continuation above supersedes its test counts and confirms the final production edits.
+
+Five focused core tests passed for restart, cancellation, expiry, capacity,
+tamper/wrong-key rejection, unavailable credentials, revocation reconciliation
+and authenticated TCP interruption/lost ACK without replay. Fourteen daemon
+network tests and seventeen protocol tests passed, including convergence, late
+acknowledgment rejection, stale replay prevention and IPC bounds. Linux workspace
+Clippy, Windows GNU cross-target Clippy, Android ARM64 Rust Clippy and desktop
+frontend lint, format and production build passed.
+
+The live Linux harness used three disposable profiles, an isolated keyring, real
+authenticated TCP and two nested KWin clipboards. With history off, it confirmed a
+partial online/offline send, restart and reconnect delivery, one received text
+entry, PNG clipboard copy with matching bytes, waiting-item cancellation,
+revocation, encrypted file contents and exclusion of marked sensitive and
+automatic clipboard changes. The CLI LAN, physical-interface automatic discovery
+and live KWin watcher recovery harnesses also passed on the same host. These
+checks do not establish desktop GUI acceptance or communication with a physical
+Android device.
+
+```sh
+cargo build --locked -p lyteboard-daemon -p lyteboard-cli
+cargo test --locked -p lyteboard-core outbox
+cargo test --locked -p lyteboard-daemon --bin lyteboardd network::
+cargo test --locked -p lyteboard-protocol
+PYTHONDONTWRITEBYTECODE=1 python3 apps/daemon/tests/offline_delivery_cli.py
+PYTHONDONTWRITEBYTECODE=1 python3 apps/daemon/tests/lan_cli.py
+PYTHONDONTWRITEBYTECODE=1 python3 apps/daemon/tests/automatic_network_cli.py
+PYTHONDONTWRITEBYTECODE=1 python3 apps/daemon/tests/lan8a_stabilization.py
+apps/android/gradlew -p apps/android :app:compileDebugKotlin :app:assembleDebug
+```
+
+The Gradle attempt with `--offline` stopped before Kotlin or APK tasks. The
+wrapper distribution was absent and its fetch was blocked by sandbox socket
+restrictions. The local Android SDK also lacked the build platforms/tools. Native
+Windows execution and CI were not run. On a supported Linux desktop and physical
+Android device, pair with explicit verification, disable history in both apps,
+then send text and an image in each direction with the recipient stopped. Restart
+the sender, verify Queued, reopen the recipient and check Delivered and one inbox
+entry per transfer. Exercise cancel and revoke before reconnecting. On Android,
+verify excluded sensitive clipboard and Share offers, and confirm the foreground
+restriction by leaving the sender stopped until ready to resume.

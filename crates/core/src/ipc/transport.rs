@@ -54,6 +54,7 @@ pub(super) async fn upload(
     peers: Vec<String>,
     media: Media,
     bytes: &[u8],
+    offline_allowed: bool,
 ) -> Result<Vec<QueueOutcome>, ClientError> {
     crate::bulk::validate_size(media, bytes.len())
         .map_err(|error| ClientError::Bulk(error.to_string()))?;
@@ -63,6 +64,7 @@ pub(super) async fn upload(
             peers,
             media,
             size: bytes.len() as u32,
+            offline_allowed,
         });
         send(&mut stream, &request).await?;
         if !matches!(bulk_reply(&mut stream).await?, Reply::BulkReady) {
