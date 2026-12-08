@@ -1,8 +1,8 @@
 # Lyteboard
 
-Lyteboard is an open-source project for sharing text and images directly between devices on the same local network. The design uses authenticated QR pairing and Noise encryption and works without internet access. Linux supports clipboard synchronization. Android supports foreground clipboard sharing and the Android share sheet. Windows support is planned.
+Lyteboard is an open-source project for sharing text and images directly between devices on the same local network. The design uses authenticated QR pairing and Noise encryption and works without internet access. Linux supports clipboard synchronization. Android supports foreground clipboard sharing and the Android share sheet. Linux (Arch Linux/CachyOS with KDE Plasma, primarily Wayland) and Android are the initial release targets. Existing Windows code is retained, with native acceptance and distribution deferred.
 
-The Linux desktop window and CLI use the same daemon to pair devices and share encrypted clipboard text and images. Paired devices reconnect using mDNS or a saved LAN address. The CLI also manages opt-in clipboard history and automatic synchronization. [Development state](docs/DEV_STATE.md)
+The Linux desktop window and CLI use the same daemon to pair devices and share encrypted clipboard text and images. Paired devices reconnect using mDNS or a saved LAN address. The CLI also manages opt-in clipboard history and automatic synchronization. [Product specification](docs/PRODUCT_SPEC.md) · [Development state and verification](docs/DEV_STATE.md)
 
 ## Repository layout
 
@@ -47,6 +47,6 @@ npm run tauri dev
 
 Start the daemon from the same graphical session, then run the desktop window through Tauri. To build the native binary with the frontend embedded, run `npm run tauri build -- --no-bundle -- --locked` from `apps/desktop`. Cargo emits the release binary in the workspace's `target/release/` directory.
 
-The Android scaffold is deferred until an Android SDK, a supported JDK/Gradle pairing, and device or emulator tooling are available. See [Platform constraints](docs/platforms.md) for the documented configuration, [Contributing](CONTRIBUTING.md) for checks, and [Architecture](docs/architecture.md) for process boundaries.
+The Android app is implemented, but the latest Kotlin/generated-binding integration and APK generation remain unverified because the required local toolchain/cache is unavailable. Historical APK and device results are recorded in the development state. See [Platform constraints](docs/platforms.md) for the documented configuration, [Contributing](CONTRIBUTING.md) for checks, and [Architecture](docs/architecture.md) for process boundaries.
 
 [MIT License](LICENSE)

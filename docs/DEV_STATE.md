@@ -2,6 +2,63 @@
 
 Lyteboard is a LAN-only clipboard-sharing project with a shared Rust core, Tauri + React desktop GUI, and native Linux/Windows CLI and daemon. The Kotlin Android companion pairs with Linux and shares foreground clipboard content, text, and images. Linux is the primary release platform, with Android as its companion. Windows LAN-7A/7B/7C code is retained and compilation compatibility is maintained, but native acceptance and distribution are deferred to a future release because Smart App Control and signing requirements remain unresolved.
 
+## Authoritative product direction and revised roadmap
+
+[PRODUCT_SPEC.md](PRODUCT_SPEC.md) is the authoritative approved product specification.
+This handoff records implementation and evidence. Its checkpoint sections below are
+historical: later evidence supersedes earlier limitations, and the product spec defines
+future requirements without changing current application behavior. No planned feature
+was implemented as part of this documentation update. The repository MIT license is unchanged.
+
+Official initial release scope is Arch Linux/CachyOS with KDE Plasma, primarily
+Wayland, plus Android. v0.1.0 is personal-use-first, with occasional maintenance,
+distributed only through GitHub Releases as one Linux installation package and a
+signed Android APK. Those release artifacts are planned, not delivered by the existing
+source installer or historical debug APKs. Windows code and compilation/CI compatibility
+are preserved; native acceptance and distribution remain deferred for Smart App Control
+and signing requirements.
+
+| Stage | Revised scope | Current status |
+| --- | --- | --- |
+| LAN-8A | Reliability implementation and remaining acceptance checks | Implemented; isolated live KWin recovery passed; latest Android/UI/device checks remain open |
+| LAN-8B | IPC bounds and delivery receipt hardening | Implemented with focused tests; see evidence below |
+| LAN-9A | Automatic networking | Planned |
+| LAN-9B | Persistent offline delivery | Planned; encrypted queue, bounded capacity, 24-hour expiration, cancellation and revocation invalidation |
+| LAN-9C | Notifications, daemon lifecycle and optional update checking | Planned; also optional detailed local diagnostics |
+| LAN-10A | Functional and code-quality audit | Planned |
+| LAN-10B | Security and privacy audit | Planned; includes legacy protocol/identity compatibility review |
+| LAN-11 | Performance and reliability | Planned; includes measured LAN runtime/persistence latency |
+| LAN-12 | Approved UI redesign | Planned; final visual design requires explicit owner approval |
+| LAN-13 | Linux/Android distribution and documentation | Planned; minimal user docs, detailed maintainer docs |
+| LAN-14 | Final release acceptance | Planned; verify actual release artifacts on supported platforms |
+| v0.1.0 | Personal-use-first public release through GitHub | Not released/accepted by this handoff |
+
+Key differences between current behavior and the approved target:
+
+- Current manual sends do not persist offline for 24 hours. LAN-9B adds that encrypted
+  queue and resume-on-next-run behavior; automatic sync must never enter it. Uncertain
+  in-flight delivery must not gain blind replay or an unjustified success receipt.
+- Current GUI close leaves the daemon running. LAN-9C must instead stop it on window
+  close unless automatic synchronization is enabled, while retaining unexpired queue
+  items for the next run. Tray/pause/application-only interactions need specification
+  and acceptance in that stage.
+- Incoming interface feedback/copy actions exist; system notifications with configurable,
+  hidden-by-default previews are still planned. Auto-apply/history remain off by default.
+- Current loopback/manual listener setup is not safe automatic LAN configuration.
+  GitHub update notifications, detailed sensitive-content-free local logs, final smoky
+  restrained UI styling and downloadable release packaging are planned, not accepted.
+
+Open verification is preserved: current Android Kotlin/generated-binding integration
+and APK generation remain blocked by the missing Gradle/toolchain cache; historical
+APK/device success does not verify the latest code. Windows CI #20's inherited-sidecar
+fixture correction still needs native CI confirmation; the owner mismatch remains a
+hypothesis. Native Windows acceptance/distribution is deferred, not silently passed.
+Latest GUI recovery dialogs, physical Android recovery, a real login cycle and remaining
+compositor failure modes retain the limitations recorded below. General file transfers,
+broader platform support and distribution channels beyond GitHub Releases are deferred.
+
+## Historical checkpoints and verification evidence
+
 ## LAN-1 checkpoint
 
 - Phase 1 and 1.5 desktop and CLI behavior, daemon lifecycle, authenticated Unix IPC, and the 4 KiB control frame contract are intact. The Phase 2B in-process and cryptographic regression fixtures are preserved.
@@ -1129,3 +1186,63 @@ sync-off during retries, sensitive clipboard offers after recovery, and a delibe
 stalled compositor constructor. The existing single quarantined-constructor limitation
 remains documented; no test here claims forced cancellation inside the upstream
 synchronous constructor. No physical Android or native Windows acceptance is claimed.
+
+## LAN-8B — IPC diagnostic bounds and receipt regressions
+
+Preserved LAN-8A, including its successful isolated live KWin recovery evidence.
+Linux remains primary, Android its companion, and Windows distribution remains
+deferred. Runtime latency measurement belongs to the performance phase; legacy
+protocol/identity review belongs to the security phase. Neither was implemented.
+
+ClipboardPreferences send/apply diagnostics and the corresponding ClipboardAuto /
+ClipboardSync status diagnostics are capped at serialization to **512 JSON bytes per
+string, including quotes**. The prefix calculation accounts for quote/backslash,
+short control escapes, six-byte control escapes and UTF-8 Unicode. Truncation respects
+character boundaries and reserves space for an explicit `...` marker; values within
+the budget are unchanged. Stored preferences and recipient IDs are not truncated.
+With 32 full hex recipient IDs, all worst-width booleans, both full-budget diagnostics
+and the versioned response envelope, the preferences response measures **3,364 bytes**.
+The existing 4,096-byte control-frame limit and LAN wire protocol are unchanged.
+
+All daemon control response sends now preflight the serialized response. If some
+other response still exceeds the bound, the daemon returns the existing generic
+FrameTooLarge IPC error before writing any original frame bytes. It does not send
+an oversized frame, silently discard the reply, log its private contents or expose
+the original oversized diagnostic through the fallback. Transport/write failures
+remain transport errors. The serializer bounds affect output only and retain the
+existing JSON field shape; clients can show a visibly truncated diagnostic.
+
+A deterministic session regression covers both public-key orderings with an already
+acknowledged delivery, one sent/in-flight Pending::Ack and a queued job on the losing
+channel. Convergence explicitly fails the pending receipts, signals cancellation,
+leaves the winner mailbox empty, and preserves the completed receipt. Matching late
+ACK updates cannot turn failed receipts into Delivered; late displaced-task completion
+cannot remove the winner. A newly registered connection also has no queued replay.
+These are session/queue state-machine tests, not physical network timing tests.
+No concrete delivery implementation defect was found; only regression coverage was
+added to sessions.rs. In-flight failure still means delivery was unconfirmed: a peer
+may have received content before its ACK was lost, so automatic replay remains unsafe.
+
+Focused checks passed:
+
+- Three new diagnostic tests cover maximum preferences, exact serialized thresholds,
+  overflow markers, quotes, backslashes, control characters, Hebrew and emoji.
+- All prior protocol unit/wire regressions passed (15 tests before the final added
+  maximum-size fixture; the three diagnostic tests were rerun together afterward).
+- Three session tests, two async response framing tests (including exact 4,096 and
+  4,097-byte cases), and three LAN-8A synchronization regressions passed.
+- Linux all-target Clippy for protocol/core/daemon/CLI/desktop, Windows GNU all-target
+  Clippy for daemon/CLI/desktop, and Android ARM64 Rust core/bridge checks passed.
+  Rust formatting and diff checks passed. No frontend source changed or unnecessary
+  frontend/native build was run. Windows compilation is not native acceptance;
+  Android Rust checks are not Kotlin/APK verification. Existing native/Android and
+  signing limitations remain as recorded above; no CI run was triggered.
+
+Focused reproduction commands:
+
+```sh
+cargo test --locked -p lyteboard-protocol diagnostic_bounds_tests
+cargo test --locked -p lyteboard-daemon --bin lyteboardd network::sessions::
+cargo test --locked -p lyteboard-daemon --bin lyteboardd response_bounds
+cargo test --locked -p lyteboard-daemon --bin lyteboardd network::sync::
+```

@@ -667,6 +667,86 @@ mod tests {
     use super::*;
 
     #[test]
+    fn convergence_fails_queued_and_inflight_receipts_without_late_ack_or_replay() {
+        for (local, peer) in [([1; 32], [2; 32]), ([2; 32], [1; 32])] {
+            let mut sessions = Sessions::default();
+            let losing = local > peer; // opposite of the deterministic winner
+            let mut displaced = sessions.register((peer, losing));
+            sessions.mark_ready((peer, losing), local);
+            let payload =
+                Arc::new(Payload::text("Synthetic convergence regression".into()).unwrap());
+            let delivered = sessions
+                .enqueue(peer, Content::Text(payload.clone()), None)
+                .unwrap();
+            let completed_job = displaced.jobs.try_recv().unwrap();
+            assert_eq!(completed_job.id, delivered);
+            sessions.acknowledge(delivered, Delivery::Delivered);
+            let inflight = sessions
+                .enqueue(peer, Content::Text(payload.clone()), None)
+                .unwrap();
+            let job = displaced.jobs.try_recv().unwrap();
+            let pending = Pending::Ack {
+                id: [7; 16],
+                job: job.id,
+                deadline: Instant::now() + ACK_TIMEOUT,
+                content: job.content,
+            };
+            let queued = sessions
+                .enqueue(peer, Content::Text(payload.clone()), None)
+                .unwrap();
+            let mut winner = sessions.register((peer, !losing));
+            assert!(sessions.mark_ready((peer, !losing), local));
+            assert!(matches!(
+                sessions.delivery(delivered).unwrap(),
+                Delivery::Delivered
+            ));
+            for id in [inflight, queued] {
+                assert!(
+                    matches!(sessions.delivery(id).unwrap(), Delivery::Failed(reason) if reason == "Duplicate connection closed.")
+                );
+            }
+            assert_eq!(
+                displaced.canceled.try_recv(),
+                Err(oneshot::error::TryRecvError::Closed)
+            ); // outer biased cancellation wins
+            assert_eq!(displaced.jobs.try_recv().unwrap().id, queued);
+            assert!(matches!(
+                winner.jobs.try_recv(),
+                Err(mpsc::error::TryRecvError::Empty)
+            )); // no transfer to the winner
+            // Exercise the same pending-ID lookup and receipt update used for a matching late ACK.
+            sessions.acknowledge(pending.job_for([7; 16]).unwrap(), Delivery::Delivered);
+            sessions.acknowledge(queued, Delivery::Delivered);
+            assert!(matches!(
+                sessions.delivery(inflight).unwrap(),
+                Delivery::Failed(_)
+            ));
+            assert!(matches!(
+                sessions.delivery(queued).unwrap(),
+                Delivery::Failed(_)
+            ));
+            sessions.finish(
+                (peer, losing),
+                displaced.id,
+                "Late displaced task completion",
+            );
+            assert!(sessions.channels.contains_key(&(peer, !losing)));
+            drop(displaced);
+            sessions.remove_peer(peer);
+            let mut reconnected = sessions.register((peer, !losing));
+            sessions.mark_ready((peer, !losing), local);
+            assert!(matches!(
+                reconnected.jobs.try_recv(),
+                Err(mpsc::error::TryRecvError::Empty)
+            ));
+            assert!(matches!(
+                sessions.delivery(inflight).unwrap(),
+                Delivery::Failed(_)
+            ));
+        }
+    }
+
+    #[test]
     fn retry_is_bounded_jittered_and_rotates_hints() {
         let now = Instant::now();
         let addresses = [

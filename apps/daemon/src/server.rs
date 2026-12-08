@@ -11,7 +11,7 @@ use std::{
 use lyteboard_core::bulk::{Payload, validate_size};
 use lyteboard_core::ipc::local::{
     BULK_TIMEOUT, Endpoint, EndpointError, FrameError, REQUEST_TIMEOUT, ServerSocket, authenticate,
-    read_bulk, receive, send, write_bulk,
+    read_bulk, receive, send as send_frame, write_bulk,
 };
 use lyteboard_protocol::{
     ipc::{
@@ -344,4 +344,54 @@ fn parse_peers(peers: Vec<String>) -> Result<Vec<NoiseKey>, String> {
             Ok(peer)
         })
         .collect()
+}
+
+/// Return a bounded, non-diagnostic error rather than closing IPC without a reply.
+async fn send(
+    stream: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin),
+    response: &Response,
+) -> io::Result<()> {
+    let bytes = ipc::encode(response).map_err(io::Error::other)?;
+    if bytes.len() > ipc::MAX_FRAME_BYTES {
+        send_frame(stream, &Response::Error(ErrorCode::FrameTooLarge)).await
+    } else {
+        send_frame(stream, response).await
+    }
+}
+
+#[cfg(test)]
+mod response_bounds_tests {
+    use super::*;
+    #[tokio::test]
+    async fn exact_frame_boundary_passes_and_one_byte_over_returns_error() {
+        let overhead = ipc::encode(&Response::Version(String::new()))
+            .unwrap()
+            .len();
+        for length in [ipc::MAX_FRAME_BYTES, ipc::MAX_FRAME_BYTES + 1] {
+            let response = Response::Version("v".repeat(length - overhead));
+            assert_eq!(ipc::encode(&response).unwrap().len(), length);
+            let (mut writer, mut reader) = tokio::io::duplex(ipc::MAX_FRAME_BYTES);
+            let (sent, received) = tokio::join!(
+                send(&mut writer, &response),
+                receive::<Response>(&mut reader)
+            );
+            sent.unwrap();
+            let expected = if length == ipc::MAX_FRAME_BYTES {
+                response
+            } else {
+                Response::Error(ErrorCode::FrameTooLarge)
+            };
+            assert_eq!(received.unwrap(), expected);
+        }
+    }
+    #[tokio::test]
+    async fn oversized_response_returns_explicit_error_without_partial_frame() {
+        let (mut writer, mut reader) = tokio::io::duplex(4096);
+        let response = Response::Network(Reply::Error("private internal diagnostic".repeat(1000)));
+        send(&mut writer, &response).await.unwrap();
+        assert_eq!(
+            receive::<Response>(&mut reader).await.unwrap(),
+            Response::Error(ErrorCode::FrameTooLarge)
+        );
+    }
 }

@@ -123,11 +123,13 @@ pub enum Reply {
     LatestReceived(Option<ReceivedItem>),
     ClipboardAuto {
         enabled: bool,
+        #[serde(serialize_with = "serialize_diagnostic")]
         last_error: Option<String>,
     },
     ClipboardSync {
         enabled: bool,
         peers: Vec<String>,
+        #[serde(serialize_with = "serialize_diagnostic")]
         last_error: Option<String>,
     },
     HistoryStatus(Option<HistoryLimits>),
@@ -228,7 +230,9 @@ pub struct ClipboardPreferences {
     pub peers: Vec<String>,
     pub send_active: bool,
     pub apply_active: bool,
+    #[serde(serialize_with = "serialize_diagnostic")]
     pub send_error: Option<String>,
+    #[serde(serialize_with = "serialize_diagnostic")]
     pub apply_error: Option<String>,
 }
 
@@ -456,5 +460,98 @@ mod tests {
         let encoded = encode(&resend).unwrap();
         assert!(encoded.len() <= MAX_FRAME_BYTES);
         assert_eq!(decode::<Request>(&encoded).unwrap(), resend);
+    }
+}
+
+/// Includes JSON quotes and any escaping; two such fields fit with 32 hex peer IDs.
+pub const MAX_DIAGNOSTIC_JSON_BYTES: usize = 512;
+fn diagnostic_prefix(value: &str) -> std::borrow::Cow<'_, str> {
+    let mut used = 2; // JSON quotes
+    let mut prefix = 0;
+    for (at, ch) in value.char_indices() {
+        let cost = match ch {
+            '\"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+            '\u{0}'..='\u{1f}' => 6,
+            _ => ch.len_utf8(),
+        };
+        used += cost;
+        if used <= MAX_DIAGNOSTIC_JSON_BYTES - 3 {
+            prefix = at + ch.len_utf8();
+        }
+        if used > MAX_DIAGNOSTIC_JSON_BYTES {
+            return std::borrow::Cow::Owned(format!("{}...", &value[..prefix]));
+        }
+    }
+    std::borrow::Cow::Borrowed(value)
+}
+fn serialize_diagnostic<S: serde::Serializer>(
+    value: &Option<String>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match value {
+        Some(value) => serializer.serialize_some(&diagnostic_prefix(value)),
+        None => serializer.serialize_none(),
+    }
+}
+
+#[cfg(test)]
+mod diagnostic_bounds_tests {
+    use super::*;
+    use crate::ipc::{self, Response};
+    #[test]
+    fn maximum_preferences_fit_with_escaped_and_unicode_diagnostics() {
+        for text in ["a", "\\", "\"", "\u{0}", "\n", "שלום", "😀"] {
+            let response = Response::Network(Reply::ClipboardPreferences(ClipboardPreferences {
+                paused: false,
+                send: true,
+                apply: false,
+                peers: vec!["ff".repeat(32); MAX_RECIPIENTS],
+                send_active: false,
+                apply_active: false,
+                send_error: Some(text.repeat(4096)),
+                apply_error: Some(text.repeat(4096)),
+            }));
+            let encoded = ipc::encode(&response).unwrap();
+            assert!(encoded.len() <= ipc::MAX_FRAME_BYTES);
+            let Response::Network(Reply::ClipboardPreferences(decoded)) =
+                ipc::decode::<Response>(&encoded).unwrap()
+            else {
+                panic!("wrong response");
+            };
+            assert_eq!(decoded.peers.len(), MAX_RECIPIENTS);
+            for error in [decoded.send_error.unwrap(), decoded.apply_error.unwrap()] {
+                assert!(error.ends_with("..."));
+                assert!(serde_json::to_vec(&error).unwrap().len() <= MAX_DIAGNOSTIC_JSON_BYTES);
+            }
+        }
+    }
+    #[test]
+    fn maximum_preference_fields_have_room_for_both_full_diagnostics() {
+        let response = Response::Network(Reply::ClipboardPreferences(ClipboardPreferences {
+            paused: false,
+            send: false,
+            apply: false,
+            peers: vec!["ff".repeat(32); MAX_RECIPIENTS],
+            send_active: false,
+            apply_active: false,
+            send_error: Some("a".repeat(MAX_DIAGNOSTIC_JSON_BYTES - 2)),
+            apply_error: Some("b".repeat(MAX_DIAGNOSTIC_JSON_BYTES - 2)),
+        }));
+        let bytes = ipc::encode(&response).unwrap();
+        assert_eq!(bytes.len(), 3364); // envelope and worst-width booleans included
+        assert!(bytes.len() <= ipc::MAX_FRAME_BYTES);
+    }
+    #[test]
+    fn exact_serialized_boundary_is_preserved_and_overflow_is_marked() {
+        for (ch, count) in [("a", 510), ("\\", 255), ("\u{0}", 85), ("😀", 127)] {
+            let exact = ch.repeat(count);
+            assert!(serde_json::to_vec(&exact).unwrap().len() <= MAX_DIAGNOSTIC_JSON_BYTES);
+            assert_eq!(diagnostic_prefix(&exact), exact);
+            let oversized = format!("{exact}{}", ch.repeat(8));
+            let bounded = diagnostic_prefix(&oversized);
+            assert!(bounded.ends_with("..."));
+            assert!(serde_json::to_vec(&bounded).unwrap().len() <= MAX_DIAGNOSTIC_JSON_BYTES);
+        }
+        assert_eq!(diagnostic_prefix(""), "");
     }
 }
