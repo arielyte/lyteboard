@@ -113,7 +113,7 @@ def exercise(args, root, cleanup):
     assert "application on" in alpha.cli("clipboard", "auto", "status")
 
     window.check("Minimize to tray", True)
-    window.check("Close to tray", True)
+    assert "Close to tray" not in window.js("return document.body.innerText;")
     window.click("Minimize to tray")
     wait_hidden(window)
     tray.click("Open Lyteboard")
@@ -133,7 +133,7 @@ def exercise(args, root, cleanup):
     wait_open(window)
     assert not tray.closed()
 
-    tray.click("Quit GUI")
+    tray.click("Quit")
     wait_for(tray.closed)
     window.session = None
     assert alpha.cli("ping") == "Pong"
@@ -142,7 +142,7 @@ def exercise(args, root, cleanup):
     tray = PlasmaTray(bus, original_items)
     window.page("Settings")
     assert window.checked("Minimize to tray")
-    assert window.checked("Close to tray")
+    assert "Close to tray" not in window.js("return document.body.innerText;")
     tray.click("Stop daemon and quit")
     wait_for(tray.closed)
     window.session = None

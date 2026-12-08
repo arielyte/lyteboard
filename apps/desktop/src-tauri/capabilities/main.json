@@ -3,6 +3,7 @@
   "description": "Device management and clipboard sharing for the local Lyteboard window.",
   "windows": ["main"],
   "permissions": [
+    "allow-quit-application",
     "allow-daemon-status",
     "allow-devices-snapshot",
     "allow-discover-devices",
@@ -23,6 +24,7 @@
     "allow-pair-confirm",
     "allow-pair-cancel",
     "allow-clipboard-preferences",
+    "allow-set-notification-previews",
     "allow-set-clipboard-sending",
     "allow-set-clipboard-pause",
     "allow-set-clipboard-application",

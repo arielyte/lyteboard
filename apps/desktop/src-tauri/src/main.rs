@@ -20,6 +20,8 @@ mod tray_common;
 use desktop::*;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 use lifecycle::*;
+#[cfg(target_os = "linux")]
+use tauri::Manager;
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -47,6 +49,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .on_window_event(lifecycle::window_event)
         .invoke_handler(tauri::generate_handler![
+            quit_application,
             daemon_status,
             devices_snapshot,
             discover_devices,
@@ -67,6 +70,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             pair_confirm,
             pair_cancel,
             clipboard_preferences,
+            set_notification_previews,
             set_clipboard_sending,
             set_clipboard_pause,
             set_clipboard_application,
@@ -89,7 +93,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             select_tray_recipients,
             minimize_to_tray,
         ])
-        .run(tauri::generate_context!())?;
+        .build(tauri::generate_context!())?
+        .run(|app, event| {
+            #[cfg(target_os = "linux")]
+            if let tauri::RunEvent::ExitRequested { api, .. } = event
+                && !app
+                    .state::<Desktop>()
+                    .exiting
+                    .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                api.prevent_exit();
+                lifecycle::finish(app.clone(), false);
+            }
+            #[cfg(target_os = "windows")]
+            let _ = (app, event);
+        });
     Ok(())
 }
 

@@ -5,6 +5,8 @@ mod automatic;
 mod bulk;
 mod clipboard;
 mod discovery;
+#[cfg(target_os = "linux")]
+mod notifications;
 mod sessions;
 mod sync;
 
@@ -169,6 +171,8 @@ struct Worker {
 
 struct Activity {
     #[cfg(target_os = "linux")]
+    notification_preferences: Preferences,
+    #[cfg(target_os = "linux")]
     outbox: Result<lyteboard_core::outbox::Outbox, String>,
     network_epoch: Rc<()>,
     handshake_slots: Arc<Semaphore>,
@@ -244,7 +248,7 @@ impl Worker {
                 .ok()
                 .and_then(|values| values.discovery)
                 .unwrap_or_else(|| env::var("LYTEBOARD_DISCOVERY").as_deref() != Ok("off")),
-            preferences,
+            preferences: preferences.clone(),
             send_error: None,
             apply_error: None,
             automatic: false,
@@ -252,6 +256,8 @@ impl Worker {
             auto_interface: None,
             network_problem: None,
             activity: Rc::new(RefCell::new(Activity {
+                #[cfg(target_os = "linux")]
+                notification_preferences: preferences.clone(),
                 #[cfg(target_os = "linux")]
                 outbox: Err("Offline queue is not initialized.".into()),
                 network_epoch: Rc::new(()),
@@ -661,6 +667,7 @@ impl Worker {
             unreachable!()
         };
         Ok(Reply::ClipboardPreferences(ClipboardPreferences {
+            notification_previews: saved.notification_previews,
             paused: saved.paused,
             send: saved.send,
             apply: saved.apply,
@@ -827,6 +834,11 @@ impl Worker {
             Command::LatestReceived => {
                 return Ok(Reply::LatestReceived(self.activity.borrow().inbox.latest()));
             }
+            Command::SetNotificationPreviews { enabled } => {
+                self.preferences
+                    .update(|values| values.notification_previews = enabled)?;
+                return self.clipboard_preferences();
+            }
             Command::ClipboardPreferences => return self.clipboard_preferences(),
             Command::SetClipboardPaused { paused } => {
                 return self.set_clipboard_paused(paused).await;
@@ -850,6 +862,7 @@ impl Worker {
             | Command::ListenAutomatic
             | Command::LatestReceived
             | Command::ClipboardPreferences
+            | Command::SetNotificationPreviews { .. }
             | Command::Outbox { .. }
             | Command::CancelOutgoing { .. }
             | Command::SetClipboardPaused { .. }

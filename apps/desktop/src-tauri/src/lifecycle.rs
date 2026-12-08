@@ -1,5 +1,5 @@
 use std::sync::{
-    Mutex,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -32,7 +32,15 @@ pub(crate) struct Desktop {
     pub recipients: Mutex<Vec<String>>,
     pub wake_tray: Notify,
     pub last_notice: Mutex<Option<Notice>>,
-    daemon_action: Semaphore,
+    daemon_action: Arc<Semaphore>,
+    #[cfg(target_os = "linux")]
+    owner: Mutex<Option<String>>,
+    #[cfg(target_os = "linux")]
+    closing: AtomicBool,
+    #[cfg(target_os = "linux")]
+    pub exiting: AtomicBool,
+    #[cfg(target_os = "linux")]
+    background_close: AtomicBool,
 }
 
 impl Desktop {
@@ -44,7 +52,15 @@ impl Desktop {
             recipients: Mutex::new(Vec::new()),
             wake_tray: Notify::new(),
             last_notice: Mutex::new(None),
-            daemon_action: Semaphore::const_new(1),
+            daemon_action: Arc::new(Semaphore::const_new(1)),
+            #[cfg(target_os = "linux")]
+            owner: Mutex::new(None),
+            #[cfg(target_os = "linux")]
+            closing: false.into(),
+            #[cfg(target_os = "linux")]
+            exiting: false.into(),
+            #[cfg(target_os = "linux")]
+            background_close: false.into(),
         }
     }
 
@@ -60,6 +76,7 @@ impl Desktop {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DesktopConfiguration {
+    managed_lifecycle: bool,
     preferences: Preferences,
     tray_available: bool,
     starts_at_login: bool,
@@ -77,6 +94,7 @@ fn configuration(state: &Desktop) -> DesktopConfiguration {
         Err(error) => (Preferences::default(), false, Some(error.clone())),
     };
     DesktopConfiguration {
+        managed_lifecycle: cfg!(target_os = "linux"),
         preferences,
         starts_at_login,
         error,
@@ -139,8 +157,34 @@ pub(crate) async fn start_daemon(app: AppHandle) -> Result<(), String> {
         .daemon_action
         .try_acquire()
         .map_err(|_| "A daemon action is already in progress.")?;
-    let result = Client::from_env()
-        .map_err(|error| error.to_string())?
+    start_inner(app.clone()).await
+}
+
+async fn start_inner(app: AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    let state = app.state::<Desktop>();
+    let client = Client::from_env().map_err(|error| error.to_string())?;
+    #[cfg(target_os = "linux")]
+    let token = format!(
+        "{}{}",
+        hex::encode(
+            lyteboard_core::peer::lan::TcpSession::transfer_id().map_err(|e| e.to_string())?
+        ),
+        hex::encode(
+            lyteboard_core::peer::lan::TcpSession::transfer_id().map_err(|e| e.to_string())?
+        )
+    );
+    #[cfg(target_os = "linux")]
+    let result = client
+        .start_with_owner(Some(&token))
+        .await
+        .map_err(|e| e.to_string())?;
+    #[cfg(target_os = "linux")]
+    if result == StartOutcome::Started {
+        *state.owner.lock().expect("daemon owner") = Some(token);
+    }
+    #[cfg(target_os = "windows")]
+    let result = client
         .start_daemon()
         .await
         .map_err(|error| error.to_string())?;
@@ -216,6 +260,10 @@ fn hide(app: &AppHandle) -> Result<(), String> {
 }
 
 pub(crate) fn show(app: &AppHandle) {
+    #[cfg(target_os = "linux")]
+    app.state::<Desktop>()
+        .background_close
+        .store(false, Ordering::Relaxed);
     if let Some(window) = app.get_webview_window("main") {
         app.state::<Desktop>()
             .hidden
@@ -247,6 +295,14 @@ pub(crate) fn window_event(window: &tauri::Window, event: &WindowEvent) {
     {
         let _ = hide(window.app_handle());
     }
+    #[cfg(target_os = "linux")]
+    if window.label() == "main"
+        && let WindowEvent::CloseRequested { api, .. } = event
+    {
+        api.prevent_close();
+        finish(window.app_handle().clone(), true);
+    }
+    #[cfg(target_os = "windows")]
     if window.label() == "main"
         && let WindowEvent::CloseRequested { api, .. } = event
         && window.state::<Desktop>().preferences().close_to_tray
@@ -285,10 +341,18 @@ pub(crate) fn setup(app: &mut App, instance: Option<Instance>) {
             }
         });
     }
-    if app.state::<Desktop>().preferences().start_daemon {
+    if cfg!(target_os = "linux") || app.state::<Desktop>().preferences().start_daemon {
         let handle = handle.clone();
+        // Reserve startup before events can schedule a close or a second launch.
+        let action = app
+            .state::<Desktop>()
+            .daemon_action
+            .clone()
+            .try_acquire_owned()
+            .expect("initial daemon action");
         tauri::async_runtime::spawn(async move {
-            if let Err(error) = start_daemon(handle.clone()).await {
+            let _action = action;
+            if let Err(error) = start_inner(handle.clone()).await {
                 notify(&handle, error, true);
             }
         });
@@ -302,5 +366,84 @@ pub(crate) fn setup(app: &mut App, instance: Option<Instance>) {
             format!("System tray unavailable: {error}. Keep the window open or reopen Lyteboard."),
             true,
         );
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn finish(app: AppHandle, conditional: bool) {
+    if app.state::<Desktop>().closing.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<Desktop>();
+        let _action = state.daemon_action.acquire().await.expect("daemon action");
+        let owner = state.owner.lock().expect("daemon owner").clone();
+        let result = match Client::from_env() {
+            Ok(client) => match owner {
+                Some(owner) => client.shutdown_owned(owner, conditional).await,
+                None if !conditional => Ok(false),
+                None => match client
+                    .network(lyteboard_core::ipc::network::Command::ClipboardPreferences)
+                    .await
+                {
+                    Ok(lyteboard_core::ipc::network::Reply::ClipboardPreferences(prefs)) => {
+                        Ok(prefs.send)
+                    }
+                    Ok(_) => Err(ClientError::UnexpectedResponse),
+                    Err(error) => Err(error),
+                },
+            },
+            Err(error) => Err(error),
+        };
+        match result {
+            Ok(true) => {
+                state.background_close.store(true, Ordering::Relaxed);
+                if let Err(error) = hide(&app) {
+                    show(&app);
+                    notify(
+                        &app,
+                        format!(
+                            "Synchronization remains enabled. {error} Keep Lyteboard open or turn synchronization off before closing."
+                        ),
+                        true,
+                    );
+                }
+            }
+            Ok(false) | Err(ClientError::Offline) => {
+                state.exiting.store(true, Ordering::SeqCst);
+                app.exit(0);
+            }
+            Err(error) => {
+                show(&app);
+                notify(
+                    &app,
+                    format!(
+                        "Could not finish shutdown: {error}. Lyteboard remains open; retry Quit."
+                    ),
+                    true,
+                );
+            }
+        }
+        state.closing.store(false, Ordering::SeqCst);
+    });
+}
+
+#[tauri::command]
+pub(crate) fn quit_application(app: AppHandle) {
+    #[cfg(target_os = "linux")]
+    finish(app, false);
+    #[cfg(target_os = "windows")]
+    app.exit(0);
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn background_changed(app: &AppHandle, sending_enabled: bool) {
+    if !sending_enabled
+        && app
+            .state::<Desktop>()
+            .background_close
+            .load(Ordering::Relaxed)
+    {
+        finish(app.clone(), true);
     }
 }

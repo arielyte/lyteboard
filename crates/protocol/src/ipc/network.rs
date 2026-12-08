@@ -93,6 +93,9 @@ pub enum Command {
     },
     ClipboardSync(ClipboardSyncCommand),
     ClipboardPreferences,
+    SetNotificationPreviews {
+        enabled: bool,
+    },
     SetClipboardPaused {
         paused: bool,
     },
@@ -241,6 +244,8 @@ pub struct HistoryConfiguration {
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 pub struct ClipboardPreferences {
+    #[serde(default)]
+    pub notification_previews: bool,
     pub paused: bool,
     pub send: bool,
     pub apply: bool,
@@ -442,6 +447,7 @@ mod tests {
         assert_eq!(decode::<Request>(&encoded).unwrap(), search);
         assert!(!format!("{search:?}").contains("\\\\"));
         let preferences = Response::Network(Reply::ClipboardPreferences(ClipboardPreferences {
+            notification_previews: false,
             paused: true,
             send: true,
             apply: true,
@@ -570,6 +576,7 @@ mod diagnostic_bounds_tests {
     fn maximum_preferences_fit_with_escaped_and_unicode_diagnostics() {
         for text in ["a", "\\", "\"", "\u{0}", "\n", "שלום", "😀"] {
             let response = Response::Network(Reply::ClipboardPreferences(ClipboardPreferences {
+                notification_previews: false,
                 paused: false,
                 send: true,
                 apply: false,
@@ -596,6 +603,7 @@ mod diagnostic_bounds_tests {
     #[test]
     fn maximum_preference_fields_have_room_for_both_full_diagnostics() {
         let response = Response::Network(Reply::ClipboardPreferences(ClipboardPreferences {
+            notification_previews: false,
             paused: false,
             send: false,
             apply: false,
@@ -606,7 +614,7 @@ mod diagnostic_bounds_tests {
             apply_error: Some("b".repeat(MAX_DIAGNOSTIC_JSON_BYTES - 2)),
         }));
         let bytes = ipc::encode(&response).unwrap();
-        assert_eq!(bytes.len(), 3364); // envelope and worst-width booleans included
+        assert_eq!(bytes.len(), 3394); // envelope and worst-width booleans included
         assert!(bytes.len() <= ipc::MAX_FRAME_BYTES);
     }
     #[test]

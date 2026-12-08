@@ -13,6 +13,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.lyteboard.core.Connection
+import app.lyteboard.core.Kind
 import app.lyteboard.core.Mobile
 import app.lyteboard.core.Snapshot
 import kotlinx.coroutines.CancellationException
@@ -26,11 +27,19 @@ import kotlinx.coroutines.withTimeoutOrNull
 class MainActivity : ComponentActivity() {
     private val model by viewModels<PeerModel>()
 
+    private val notificationPermission = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) { }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent { CompanionScreen(model) }
         receiveShare(intent)
+        if (savedInstanceState == null && android.os.Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -39,6 +48,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun receiveShare(incoming: Intent) {
+        if (incoming.action == "app.lyteboard.COPY_RECEIVED") {
+            model.copyNotification(incoming)
+            setIntent(Intent(this, MainActivity::class.java).setAction(Intent.ACTION_MAIN))
+        }
         if (incoming.action == Intent.ACTION_SEND) {
             model.prepare { readShared(applicationContext, incoming) }
             setIntent(Intent(this, MainActivity::class.java).setAction(Intent.ACTION_MAIN))
@@ -87,6 +100,14 @@ internal class PeerModel(application: Application) : AndroidViewModel(applicatio
         private set
     var historyEnabled by mutableStateOf(settings.getBoolean("history", false))
         private set
+    var notificationPreviews by mutableStateOf(settings.getBoolean("notificationPreviews", false))
+        private set
+
+    fun setNotificationPreviews(enabled: Boolean) {
+        settings.edit().putBoolean("notificationPreviews", enabled).apply()
+        notificationPreviews = enabled
+    }
+
     var discover by mutableStateOf(settings.getBoolean("discovery", true))
         private set
     var appearance by mutableStateOf(
@@ -158,6 +179,10 @@ internal class PeerModel(application: Application) : AndroidViewModel(applicatio
             while (true) {
                 safely {
                     snapshot = withContext(Dispatchers.IO) { endpoint.snapshot() }
+                    repeat(16) {
+                        val received = endpoint.nextReceivedNotification() ?: return@repeat
+                        IncomingNotifications.post(app, received, endpoint.notificationPreview(received.sequence, notificationPreviews))
+                    }
                     if (historyEnabled) {
                         val limits = retention
                         historySafely {
@@ -296,6 +321,20 @@ internal class PeerModel(application: Application) : AndroidViewModel(applicatio
         val endpoint = mobile ?: return
         viewModelScope.launch {
             safely { done(withContext(Dispatchers.IO) { Content(kind, endpoint.receivedBytes(sequence)) }) }
+        }
+    }
+
+    fun copyNotification(intent: Intent) {
+        viewModelScope.launch {
+            safely {
+                check(intent.getStringExtra("session") == IncomingNotifications.session) { "That received item is no longer available." }
+                val sequence = intent.getStringExtra("sequence")?.toULongOrNull() ?: error("That received item is unavailable.")
+                val kind = Kind.valueOf(intent.getStringExtra("kind") ?: "")
+                val endpoint = mobile ?: error("That received item is no longer available.")
+                val bytes = withContext(Dispatchers.IO) { endpoint.receivedBytes(sequence) }
+                try { copyContent(app, Content(kind, bytes)); report("Copied.") }
+                finally { bytes.fill(0) }
+            }
         }
     }
 

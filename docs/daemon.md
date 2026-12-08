@@ -2,7 +2,7 @@
 
 The CLI and desktop window communicate with the same daemon. The GUI checks status on launch, while focused, and on manual refresh. Closing the window leaves the daemon running.
 
-For normal desktop use, follow the [per-user installation guide](linux-install.md). The GUI starts the daemon when opened; login startup remains optional.
+For normal desktop use, follow the [per-user installation guide](linux-install.md). The Linux GUI starts or connects to the daemon when opened; login startup remains optional. Closing stops its own daemon unless saved automatic sending is enabled (including paused sending), which retains tray access. Quit stops its own daemon regardless of that setting. CLI/service daemons are preserved; explicit Stop remains available. Queued offline transfers survive shutdown.
 
 ## Run without systemd
 

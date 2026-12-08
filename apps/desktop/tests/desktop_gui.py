@@ -352,8 +352,6 @@ class DesktopDevice(Device):
 
 
 def daemon_lifecycle(cleanup, args, window, alpha):
-    window.wait_text("Daemon offline")
-    window.click("Start daemon")
     window.wait_text("Daemon running")
     assert alpha.cli("ping") == "Pong"
 
@@ -380,14 +378,13 @@ def daemon_lifecycle(cleanup, args, window, alpha):
     assert outcomes.count("Daemon already running") == 3
     window.wait_text("Daemon running")
 
-    assert not window.checked("Start daemon when Lyteboard opens")
+    assert "Start daemon when Lyteboard opens" not in window.js("return document.body.innerText;")
     assert not window.checked("Open Lyteboard at login")
     login_entry = Path(alpha.env["XDG_CONFIG_HOME"]) / "autostart/io.github.arielyte.lyteboard.desktop"
     window.check("Open Lyteboard at login", True)
     assert login_entry.exists() and "Terminal=false" in login_entry.read_text()
     window.check("Open Lyteboard at login", False)
     assert not login_entry.exists()
-    window.check("Start daemon when Lyteboard opens", True)
 
     window.close()
     assert alpha.cli("ping") == "Pong"
@@ -396,8 +393,7 @@ def daemon_lifecycle(cleanup, args, window, alpha):
     window.wait_text("Daemon running")
     assert alpha.cli("ping") == "Pong"
     window.page("Settings")
-    assert window.checked("Start daemon when Lyteboard opens")
-    window.check("Start daemon when Lyteboard opens", False)
+    assert "Start daemon when Lyteboard opens" not in window.js("return document.body.innerText;")
     window.page("Devices")
     return window
 
@@ -547,8 +543,6 @@ def startup_errors(root, cleanup, args):
     KwinSelection(root, locked, cleanup)
     cleanup.callback(locked.stop)
     window = Window(args, locked.env, cleanup)
-    window.wait_text("Daemon offline")
-    window.click("Start daemon")
     window.wait_text("No paired devices")
     window.page("Settings")
     window.click("Stop daemon")

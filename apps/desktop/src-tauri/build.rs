@@ -1,5 +1,6 @@
 fn main() {
     let manifest = tauri_build::AppManifest::new().commands(&[
+        "quit_application",
         "daemon_status",
         "devices_snapshot",
         "discover_devices",
@@ -20,6 +21,7 @@ fn main() {
         "pair_confirm",
         "pair_cancel",
         "clipboard_preferences",
+        "set_notification_previews",
         "set_clipboard_sending",
         "set_clipboard_pause",
         "set_clipboard_application",

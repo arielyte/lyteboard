@@ -55,8 +55,17 @@ impl Runtime {
     }
 
     async fn start(&self) -> Daemon {
+        self.start_owned(None).await
+    }
+
+    async fn start_owned(&self, owner: Option<&str>) -> Daemon {
+        let mut command = self.command();
+        command.env_remove("LYTEBOARD_OWNER_TOKEN");
+        if let Some(owner) = owner {
+            command.env("LYTEBOARD_OWNER_TOKEN", owner);
+        }
         let mut daemon = Daemon(
-            self.command()
+            command
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()
@@ -358,4 +367,52 @@ async fn a_disconnect_or_incomplete_frame_does_not_stop_the_daemon() {
         0
     );
     runtime.client().ping().await.unwrap();
+}
+
+#[tokio::test]
+async fn lifecycle_shutdown_only_stops_its_matching_launch_and_respects_saved_send_intent() {
+    let runtime = Runtime::new();
+    let token = "ab".repeat(32);
+    let mut daemon = runtime.start_owned(Some(&token)).await;
+    let client = runtime.client();
+    assert!(!client.shutdown_owned("cd".repeat(32), false).await.unwrap());
+    assert_eq!(client.status().await.unwrap().pid, daemon.0.id());
+    // Persisted intent, including paused synchronization, controls close. No clipboard access needed.
+    let path = runtime.0.path().join("profile");
+    lyteboard_core::peer::storage::open_private_dir(&path).unwrap();
+    std::fs::write(path.join("preferences.json"), br#"{"version":1,"values":{"send":true,"paused":true,"recipients":[[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]]}}"#).unwrap();
+    std::fs::set_permissions(path.join("preferences.json"), Permissions::from_mode(0o600)).unwrap();
+    // Relaunch reads durable settings. Old ownership cannot stop a replacement.
+    assert!(!client.shutdown_owned(token.clone(), false).await.unwrap());
+    assert!(daemon.wait().await.success());
+    let replacement_token = "ef".repeat(32);
+    let mut replacement = runtime.start_owned(Some(&replacement_token)).await;
+    assert!(
+        client
+            .shutdown_owned(replacement_token.clone(), true)
+            .await
+            .unwrap()
+    );
+    assert!(!client.shutdown_owned(token, false).await.unwrap());
+    client.ping().await.unwrap();
+    assert!(
+        !client
+            .shutdown_owned(replacement_token, false)
+            .await
+            .unwrap()
+    );
+    assert!(replacement.wait().await.success());
+    std::fs::write(
+        path.join("preferences.json"),
+        br#"{"version":1,"values":{"apply":true}}"#,
+    )
+    .unwrap();
+    let mut apply_only = runtime.start_owned(Some(&"12".repeat(32))).await;
+    assert!(!client.shutdown_owned("12".repeat(32), true).await.unwrap());
+    assert!(apply_only.wait().await.success());
+    let mut external = runtime.start().await;
+    assert!(!client.shutdown_owned(String::new(), false).await.unwrap());
+    client.ping().await.unwrap();
+    client.shutdown().await.unwrap(); // Explicit user Stop retains its existing authority.
+    assert!(external.wait().await.success());
 }

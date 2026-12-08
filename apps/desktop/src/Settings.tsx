@@ -265,33 +265,38 @@ function DesktopControls({
               ["minimizeToTray", "Minimize to tray"],
               ["closeToTray", "Close to tray"],
             ] as const
-          ).map(([name, label]) => {
-            const enabled = configuration.preferences[name];
-            return (
-              <label className="setting-line preference-toggle" key={name}>
-                <span>{label}</span>
-                <input
-                  type="checkbox"
-                  checked={enabled}
-                  disabled={
-                    busy ||
-                    (!configuration.trayAvailable &&
-                      name !== "startDaemon" &&
-                      !enabled)
-                  }
-                  onChange={(event) => {
-                    const checked = event.target.checked;
-                    void save(() =>
-                      api.setDesktopPreferences({
-                        ...configuration.preferences,
-                        [name]: checked,
-                      }),
-                    );
-                  }}
-                />
-              </label>
-            );
-          })}
+          )
+            .filter(
+              ([name]) =>
+                !configuration.managedLifecycle || name === "minimizeToTray",
+            )
+            .map(([name, label]) => {
+              const enabled = configuration.preferences[name];
+              return (
+                <label className="setting-line preference-toggle" key={name}>
+                  <span>{label}</span>
+                  <input
+                    type="checkbox"
+                    checked={enabled}
+                    disabled={
+                      busy ||
+                      (!configuration.trayAvailable &&
+                        name !== "startDaemon" &&
+                        !enabled)
+                    }
+                    onChange={(event) => {
+                      const checked = event.target.checked;
+                      void save(() =>
+                        api.setDesktopPreferences({
+                          ...configuration.preferences,
+                          [name]: checked,
+                        }),
+                      );
+                    }}
+                  />
+                </label>
+              );
+            })}
           <label className="setting-line preference-toggle">
             <span>Open Lyteboard at login</span>
             <input
@@ -304,10 +309,23 @@ function DesktopControls({
               }}
             />
           </label>
+          {configuration.managedLifecycle && (
+            <>
+              <p className="muted">
+                Lyteboard starts its daemon when opened. Closing keeps it in the
+                tray when automatic sending is enabled, including while paused.
+                Otherwise closing stops the daemon started by this application.
+                Separately managed daemons keep running.
+              </p>
+              <button type="button" onClick={() => void api.quit()}>
+                Quit Lyteboard
+              </button>
+            </>
+          )}
           <p className="muted">
             {configuration.trayAvailable
               ? "The tray sends to the devices selected on the Devices screen."
-              : "No system tray is available in this session. The daemon runs independently of this window."}
+              : "No system tray is available in this session. Keep the window open for background synchronization."}
           </p>
         </>
       )}

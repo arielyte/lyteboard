@@ -115,7 +115,7 @@ class KwinSelection:
         compositor_pid = home / "compositor.pid"
         # The D-Bus launcher can exit while KWin is still saving its output configuration.
         command = ["dbus-run-session", "--", "sh", "-c",
-                   'printf "%s\n" "$$" > "$1"; shift; exec "$@"', "kwin-test", str(compositor_pid),
+                   'printf "%s\n" "$DBUS_SESSION_BUS_ADDRESS" > "$2"; printf "%s\n" "$$" > "$1"; shift 2; exec "$@"', "kwin-test", str(compositor_pid), str(home / "bus-address"),
                    "kwin_wayland", "--virtual", "--no-kactivities",
                    "--no-lockscreen", "--no-global-shortcuts", "--socket", socket.name]
         if x11:

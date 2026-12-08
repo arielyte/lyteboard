@@ -16,6 +16,7 @@ pub enum Request {
     GetStatus,
     GetVersion,
     Shutdown,
+    ShutdownOwned { token: String, unless_sync: bool },
     Network(network::Command),
 }
 
@@ -31,6 +32,7 @@ pub enum Response {
     Status(Status),
     Version(String),
     ShuttingDown,
+    ShutdownSkipped { sync: bool },
     Network(network::Reply),
     Error(ErrorCode),
 }

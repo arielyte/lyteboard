@@ -772,3 +772,12 @@ pub(crate) async fn cancel_outgoing(id: String) -> Result<()> {
     hex::decode_to_slice(id, &mut transfer).map_err(|_| "Invalid offline transfer ID.")?;
     mutate(Command::CancelOutgoing { id: transfer }).await
 }
+
+#[tauri::command]
+pub(crate) async fn set_notification_previews(enabled: bool) -> Result<ClipboardPreferences> {
+    let client = client()?;
+    match request(&client, Command::SetNotificationPreviews { enabled }).await? {
+        Reply::ClipboardPreferences(settings) => Ok(settings),
+        _ => Err(unexpected()),
+    }
+}

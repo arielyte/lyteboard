@@ -166,6 +166,8 @@ struct Model {
     peers: BTreeMap<NoiseKey, Peer>,
     hints: BTreeMap<NoiseKey, (SocketAddr, Instant)>,
     latest: Option<(u64, NoiseKey, Arc<Payload>)>,
+    incoming: VecDeque<(u64, NoiseKey, Arc<Payload>)>,
+    notifications: VecDeque<u64>,
     collect_history: bool,
     history_bytes: usize,
     history: VecDeque<(NoiseKey, bool, u64, Arc<Payload>)>,
@@ -378,14 +380,26 @@ impl Mobile {
         }
     }
 
+    /// Existing wire records have no authenticated sensitivity provenance.
+    pub fn notification_preview(&self, sequence: u64, enabled: bool) -> Option<String> {
+        let model = self.engine.model();
+        model.incoming.iter().find(|entry| entry.0 == sequence)?;
+        lyteboard_core::notification::preview(enabled, None, None)
+    }
+
     pub fn received_bytes(&self, sequence: u64) -> Result<Vec<u8>, MobileError> {
         self.engine
             .model()
-            .latest
-            .as_ref()
-            .filter(|entry| entry.0 == sequence)
+            .incoming
+            .iter()
+            .find(|entry| entry.0 == sequence)
             .map(|entry| entry.2.bytes().to_vec())
             .ok_or_else(|| MobileError::message("That received item is no longer available."))
+    }
+
+    /// Drain acceptance events independently of optional history and UI snapshots.
+    pub fn next_received_notification(&self) -> Option<Received> {
+        self.engine.model().next_notification()
     }
 
     pub fn import_invitation(&self, invitation: String) -> Result<(), MobileError> {
@@ -457,6 +471,7 @@ impl Mobile {
                 "Open Lyteboard and select a trusted device.",
             ));
         }
+        model.incoming.retain(|entry| entry.1 != peer);
         model.remove_peer(peer);
         model.hints.insert(peer, (address, Instant::now()));
         self.engine.schedule(self.handle(), &mut model);
@@ -509,6 +524,7 @@ impl Mobile {
             .endpoint
             .forget_revoked(peer)
             .map_err(|e| MobileError::message(e.to_string()))?;
+        model.incoming.retain(|entry| entry.1 != peer);
         model.remove_peer(peer);
         model.hints.remove(&peer);
         Ok(())
@@ -525,6 +541,7 @@ impl Mobile {
         if let Ok(queue) = &self.engine.outbox {
             let _ = queue.cancel_peer(peer);
         }
+        model.incoming.retain(|entry| entry.1 != peer);
         model.remove_peer(peer);
         model.hints.remove(&peer);
         if model.latest.as_ref().is_some_and(|entry| entry.1 == peer) {
@@ -642,6 +659,45 @@ impl Drop for Mobile {
 }
 
 impl Model {
+    fn accept_received(&mut self, key: NoiseKey, payload: Payload) {
+        let sequence = self.next();
+        let payload = Arc::new(payload);
+        while self.incoming.len() >= 16
+            || self
+                .incoming
+                .iter()
+                .map(|e| e.2.bytes().len())
+                .sum::<usize>()
+                + payload.bytes().len()
+                > 20 * 1024 * 1024
+        {
+            self.incoming.pop_front();
+        }
+        self.incoming
+            .push_back((sequence, key, Arc::clone(&payload)));
+        self.notifications.push_back(sequence);
+        while self.notifications.len() > 16 {
+            self.notifications.pop_front();
+        }
+        self.latest = Some((sequence, key, Arc::clone(&payload)));
+        self.record(key, false, payload);
+    }
+
+    fn next_notification(&mut self) -> Option<Received> {
+        while let Some(sequence) = self.notifications.pop_front() {
+            if let Some((_, peer, payload)) = self.incoming.iter().find(|entry| entry.0 == sequence)
+            {
+                return Some(Received {
+                    sequence,
+                    device_id: hex::encode(peer),
+                    kind: payload.media().into(),
+                    size: payload.bytes().len() as u32,
+                    sha256: hex::encode(payload.digest()),
+                });
+            }
+        }
+        None
+    }
     fn next(&mut self) -> u64 {
         self.sequence += 1;
         self.sequence
@@ -872,10 +928,7 @@ impl Engine {
         if !model.active || !self.is_trusted(key) {
             return false;
         }
-        let sequence = model.next();
-        let payload = Arc::new(payload);
-        model.latest = Some((sequence, key, Arc::clone(&payload)));
-        model.record(key, false, payload);
+        model.accept_received(key, payload);
         true
     }
 
@@ -898,6 +951,35 @@ fn parse_pin(id: &str) -> Result<NoiseKey, MobileError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notification_events_are_once_only_bounded_and_independent_of_history() {
+        let mut model = Model::default();
+        for i in 0..20 {
+            model.accept_received([1; 32], Payload::text(format!("Content {i}")).unwrap());
+        }
+        assert!(model.history.is_empty());
+        assert_eq!(model.incoming.len(), 16);
+        let first = model.next_notification().unwrap();
+        let second = model.next_notification().unwrap();
+        assert_ne!(first.sequence, second.sequence);
+        assert_eq!(
+            model
+                .incoming
+                .iter()
+                .find(|e| e.0 == first.sequence)
+                .unwrap()
+                .2
+                .as_text(),
+            Some("Content 4")
+        );
+        for _ in 0..14 {
+            assert!(model.next_notification().is_some());
+        }
+        assert!(model.next_notification().is_none());
+        model.incoming.clear();
+        assert!(model.next_notification().is_none());
+    }
 
     struct NoLan;
     impl LanAccess for NoLan {

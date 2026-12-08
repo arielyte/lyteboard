@@ -95,6 +95,22 @@ impl Client {
         }
     }
 
+    /// True means background synchronization requires the GUI/tray to stay alive.
+    pub async fn shutdown_owned(
+        &self,
+        token: String,
+        unless_sync: bool,
+    ) -> Result<bool, ClientError> {
+        match self
+            .request(Request::ShutdownOwned { token, unless_sync })
+            .await?
+        {
+            Response::ShuttingDown => Ok(false),
+            Response::ShutdownSkipped { sync } => Ok(sync),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
     pub async fn shutdown(&self) -> Result<(), ClientError> {
         match self.request(Request::Shutdown).await? {
             Response::ShuttingDown => Ok(()),

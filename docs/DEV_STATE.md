@@ -23,7 +23,7 @@ and signing requirements.
 | LAN-8B | IPC bounds and delivery receipt hardening | Implemented with focused tests; see evidence below |
 | LAN-9A | Automatic networking | Implemented with focused and one-host Linux evidence; physical acceptance pending |
 | LAN-9B | Persistent offline delivery | Implemented with live Linux and Rust regression evidence; desktop GUI and physical Android acceptance pending |
-| LAN-9C | Notifications, daemon lifecycle and optional update checking | Planned; also optional detailed local diagnostics |
+| LAN-9C | Notifications, daemon lifecycle and optional update checking | Content-free notifications and Linux lifecycle implemented with acceptance limits below; updates/detailed logs planned |
 | LAN-10A | Functional and code-quality audit | Planned |
 | LAN-10B | Security and privacy audit | Planned; includes legacy protocol/identity compatibility review |
 | LAN-11 | Performance and reliability | Planned; includes measured LAN runtime/persistence latency |
@@ -37,12 +37,11 @@ Key differences between current behavior and the approved target:
 - Manual sends to offline trusted devices now use the LAN-9B encrypted queue on
   Linux and in the foreground Android implementation. Android device acceptance
   and the compatibility limits are documented below.
-- Current GUI close leaves the daemon running. LAN-9C must instead stop it on window
-  close unless automatic synchronization is enabled, while retaining unexpired queue
-  items for the next run. Tray/pause/application-only interactions need specification
-  and acceptance in that stage.
-- Incoming interface feedback/copy actions exist; system notifications with configurable,
-  hidden-by-default previews are still planned. Auto-apply/history remain off by default.
+- LAN-9C.2 now implements ownership-aware Linux close/Quit behavior. Saved automatic
+  sending retains the tray even when paused; otherwise a GUI-owned daemon stops.
+  External daemons remain independent. See the latest checkpoint for native evidence.
+- Content-free native notifications and Copy exist; previews are deferred beyond v0.1.0.
+  Auto-apply/history remain off by default.
 - GitHub update notifications, detailed sensitive-content-free local logs, final smoky
   restrained UI styling and downloadable release packaging are planned, not accepted.
 
@@ -1494,3 +1493,229 @@ the sender, verify Queued, reopen the recipient and check Delivered and one inbo
 entry per transfer. Exercise cancel and revoke before reconnecting. On Android,
 verify excluded sensitive clipboard and Share offers, and confirm the foreground
 restriction by leaving the sender stopped until ready to resume.
+
+## LAN-9C.1 incoming notifications — development checkpoint
+
+Receive-path Linux notifications added through native freedesktop `notify-send`, with
+bounded action waiters and exact inbox-ID Copy targeting. Android acceptance events
+now have a bounded history-independent in-memory inbox and drain API; Kotlin wiring
+and verification are in progress. Wire sensitivity provenance is absent; actual
+payload previews must remain hidden until that privacy gap is resolved. LAN-9B,
+LAN-9C.2 lifecycle and LAN-9C.3 update checking are unchanged.
+
+### LAN-9C.1 verification checkpoint — 2026-12-08
+
+Implemented Linux receive-path notifications with native freedesktop actions via
+`notify-send` (runtime dependency: libnotify tools). At most sixteen notification
+waiters exist; each expires after 65 seconds, holds only an inbox ID, and resolves
+Copy against the bounded in-memory inbox. Missing content gets a generic unavailable
+notice. Clipboard writes use existing conversion and echo suppression. No payload
+is passed to the notification service, process arguments or persistent storage.
+The native service controls display, dismissal and action support.
+
+Android adds POST_NOTIFICATIONS permission/request, a native channel, secret
+lock-screen visibility and immutable activity PendingIntents. Copy opens the activity
+before accessing the clipboard and uses a sequence plus per-process random token;
+a stale notification cannot copy a new process's coincidentally matching sequence.
+Native receive events drain separately from Snapshot polling and optional history.
+The Rust inbox retains up to sixteen items/20 MiB in memory; revocation/recovery
+removes matching entries. Process exit discards all content. Notifications expire in
+60 seconds and use sixteen replaceable slots. Notification denial preserves in-app
+copy. No background receiving/clipboard workaround was added.
+
+Verified:
+- Twenty daemon tests passed, including stable inbox targeting/eviction and sync
+  suppression; two host Android Rust tests passed, including once-only event draining,
+  multiple receives, bounded retention, correct earlier-item targeting and history off.
+- `notifications_cli.py` passed against a disposable freedesktop D-Bus service and
+  nested KWin: generation, generic private body, Copy of the first of two receives,
+  no idle polling duplicates, history disabled and optional auto-apply. The initial
+  test fixture omitted NotificationClosed; after adding that native dismissal event,
+  action completion passed. No production assertion was weakened.
+- Rebuilt daemon/CLI; `offline_delivery_cli.py` passed again with the notification hook.
+- Linux workspace, Windows GNU workspace and Android ARM64 Rust all-target Clippy
+  passed with warnings denied. Formatting and diff whitespace checks passed.
+- A synthetic `notify-send` request succeeded against the host desktop service.
+  Human observation of display/action interaction was not performed.
+
+Android manifest, PendingIntent routing, runtime permission, Kotlin/UniFFI event API
+and Copy handling were statically inspected. Kotlin compilation, APK generation and
+physical-device notification acceptance remain blocked by the previously recorded
+missing Gradle/SDK components. Static inspection is not compilation verification.
+
+**LAN-9C.1 remains incomplete and is not ready for commit:** opt-in content preview
+preferences have not been implemented. Current transport omits sender sensitivity
+provenance; every received payload must therefore be treated as privacy-unknown and
+kept out of previews. A complete preview implementation needs authenticated privacy
+provenance with conservative handling of existing senders/queued payloads, plus UI
+preferences and privacy tests. Also still needed: live expired-action feedback and
+Android device acceptance. No protocol/queue format change, lifecycle revision,
+update checking, UI redesign, commit or push was performed in this checkpoint.
+
+### LAN-9C.1 privacy continuation — implementation checkpoint
+
+Inspected the actual peer codec and session handshake: Ready is exactly `[version,6]`,
+Begin is exactly six CBOR fields, the decoder rejects trailing data/unknown tags,
+and neither Ready nor pairing has a capability negotiation field. Thus extending a
+manifest/Ready or sending a new metadata record disconnects existing receivers.
+Discovery is unauthenticated and cannot establish support. Sending a probe as clipboard
+text would publish probe content and is unacceptable. No compatible provenance channel
+was found. Per the owner's explicit fallback authorization, preserve the wire and treat
+all current incoming content (including new/old senders, history and LAN-9B deliveries)
+as unknown; previews remain hidden even when opted in. A future protocol change needs
+an authenticated negotiated extension or separately versioned opt-in session path;
+it must default old/missing/malformed provenance to unknown and bind classification
+to transfer ID/digest. This requires owner review, not a broad redesign in this task.
+
+Added default-off persisted notification preview settings to Linux daemon preferences
+and desktop Settings, and Android companion preferences/Settings. Both explain why
+current peers cannot show previews and that sender classification cannot prove absence
+of secrets. The shared privacy renderer allows only explicit authenticated non-sensitive
+classification, limits text to 160 UTF-8 bytes, and strips controls, bidi controls and
+markup delimiters. This is policy infrastructure tested with synthetic classification;
+no network path currently supplies the permitted classification. Images have no content
+preview. No clipboard bytes are persisted for this preference.
+
+Verification in progress: updated exact IPC preference-frame size to include the new
+30-byte field while retaining the 4 KiB assertion. Added old/malformed preference and
+wire-extension rejection tests, shared preview-policy tests, and native unavailable
+notification action coverage. Kotlin/SDK build blockage is unchanged.
+
+### LAN-9C.1 privacy continuation — final verification
+
+The authorized conservative fallback and saved preferences are implemented. Actual
+content previews remain blocked for owner review by the strict unnegotiated wire
+format described above; no current peer is preview-eligible. This supersedes the
+previous checkpoint's statement that preferences were unimplemented; it does not
+claim that end-to-end content previews or Android Kotlin/device acceptance passed.
+No sensitivity metadata, peer wire changes, clipboard queue format changes or receiver
+upgrade requirement was introduced.
+
+Final checks:
+- Full affected Rust suites: **116 tests passed**, zero failures: 37 core unit,
+  25 LAN/pairing integration, 21 daemon unit, 13 IPC integration, 18 protocol,
+  two Android host Rust. Tests cover preview policy, old/malformed settings,
+  default-off persistence, strict older wire behavior and LAN-9B invariants.
+- Adding the preference lookup initially exposed a receive-path RefCell borrow panic
+  in live tests. Moved notification creation outside the mutable inbox borrow; rebuilt
+  daemon/CLI and reran both live harnesses successfully. Final daemon unit suite also
+  passed again after this correction (21 tests).
+- `notifications_cli.py` passed with preview preference initially off, enabled through
+  authenticated local IPC, and still enabled after restart. Actual unknown-provenance
+  clipboard text stayed hidden. Exact earlier-item Copy, no duplicate polling events,
+  history-off operation, opt-in auto-apply and evicted-item unavailable feedback passed.
+  The unavailable action left the clipboard unchanged. This checks native D-Bus and
+  nested KWin, not human observation of the desktop notification or phone behavior.
+- `offline_delivery_cli.py` passed after the correction, preserving encrypted queue,
+  receipt, partial delivery, cancellation/revocation and sensitive/automatic exclusions.
+- Linux workspace all-target Clippy and Android ARM64 all-target Clippy passed with
+  warnings denied. Windows GNU workspace all-target Clippy passed with
+  `RC_x86_64_pc_windows_gnu=/usr/bin/llvm-windres`; default probing failed because
+  `x86_64-w64-mingw32-windres` is absent. No production change bypassed the resource
+  compiler, and native Windows execution/CI is not claimed.
+- Frontend lint, build (both TypeScript checks) and Prettier checks passed. Rust
+  formatting and git diff whitespace checks passed. The IPC maximum preference reply
+  now measures exactly 3,394 bytes, still below 4,096; the exact-size fixture was updated
+  by the new field's 30 bytes without weakening the framing assertion.
+
+Android preferences use existing SharedPreferences and are fed through the new
+UniFFI `notificationPreview(sequence, enabled)` lookup; missing/stale sequences return
+no preview. PendingIntent token/ID targeting and foreground clipboard restrictions
+remain intact. Kotlin bindings/API integration and preference persistence were inspected
+statically, not compiled or exercised on Android. The missing Gradle/SDK blocker was
+not retried. No payload persistence was added for previews. No commit/push, lifecycle
+changes, update checking or visual redesign was performed.
+
+## LAN-9C.2 lifecycle — implementation checkpoint
+
+Notification content previews deferred beyond v0.1.0 by owner instruction. Ordinary
+Linux/Android Settings controls removed; serialized preferences and conservative tests
+retained, notifications remain content-free and Copy is preserved.
+
+Implementing Linux application ownership with random per-launch daemon tokens and a
+conditional same-user IPC shutdown. Automatic close can only stop its matching launch;
+CLI/service daemons and replacements are preserved. Startup is reserved on the existing
+daemon-action semaphore before close events can race it. Closing uses saved automatic
+send intent (paused send retains background; apply-only does not); explicit Quit ignores
+that intent for owned shutdown. No tray means keep/show the window rather than strand
+background operation. Tray polling rechecks disabled send after background close.
+Token mismatch and current sync intent are evaluated by the receiving daemon; automatic
+close never sends the existing unconditional Shutdown command. Verification in progress.
+
+### LAN-9C.2 verification checkpoint
+
+Native Tauri/KWin lifecycle harness passed with isolated keyring, profiles and compositor:
+GUI-owned startup, real window Close stopping its daemon, reopen, duplicate launch
+activation without replacing GUI/daemon, and external-daemon preservation. Real Plasma
+tray checks passed enabled/paused close retention, Open, ID-bound Copy while hidden,
+and explicit Quit preserving the separately launched daemon. A queued transfer survived
+owned GUI close and subsequent restart, then delivered once when its peer reopened.
+Closing during an incomplete local bulk upload aborted the connection and stopped
+cleanly. Core interrupted authenticated TCP/lost-ACK queue tests retain uncertainty/no
+replay coverage; this does not claim a physical peer interruption during daemon dispatch.
+
+The native test initially lacked access to the non-dumpable compositor's environment;
+the disposable compositor wrapper now publishes only its test-bus address. The first
+tray Copy probe preceded the existing 15-second poll; using native AboutToShow triggers
+the existing immediate refresh and the action passes. No runtime polling interval or
+production security boundary was weakened. WebDriver executables are absent locally;
+legacy walkthrough expectations were updated for mandatory startup/removed close option,
+but those WebDriver walkthroughs were not rerun. The new native test requires neither.
+
+### LAN-9C.2 final state and verification — 2026-12-08
+
+Linux mandatory start/connect and ownership-aware close/Quit are implemented. The
+existing launch lock, GUI single-instance activation, IPC authentication, preference
+store, action semaphore, shutdown path and tray are reused. A 256-bit random launch
+tag is provided only for GUI launches; CLI launch removes inherited tags. Conditional
+shutdown compares the tag in the daemon, so a replacement cannot be stopped using an
+old GUI's tag. This identifies ownership, not a new security boundary: same-user IPC
+permission still applies. No PID/name matching, broad process killing or ownership
+adoption of existing services is used. Explicit Stop daemon remains deliberate and
+unconditional; ordinary Quit/close never uses it. Older external daemons need only
+existing preference queries and are never sent the new conditional shutdown request.
+Update local GUI/core/daemon together for GUI-owned startup and conditional shutdown.
+
+Saved automatic **sending** intent decides background retention, including when paused
+or a watcher has failed. Auto-apply alone and a pending queue do not. Absent/unreadable
+preferences during conditional owned shutdown retain the GUI with recovery feedback;
+explicit owned Quit can still stop it. Close without a tray leaves/shows the window.
+Disabling sending while hidden after Close is handled by existing tray refresh (up to
+15 seconds or immediate menu refresh), with a second daemon-side check before stopping.
+Minimize-to-tray is an explicit window operation and does not apply the Close rule.
+Startup reserves the semaphore before scheduling, so close waits for launch completion.
+Shutdown errors keep the window visible and report retry guidance. Ownership is held
+only for this GUI session: a GUI crash can leave a daemon that subsequent sessions
+conservatively preserve until explicit Stop. Runtime receipt/payload handling is intact.
+
+Verification against this work:
+- **118 Rust tests passed** across core, protocol, daemon, Android host Rust and desktop;
+  this includes managed login-entry opt-in/update tests, interruption/uncertainty/no
+  replay tests, IPC framing and the new ownership/replacement/paused-sync regression.
+  The ownership test was rerun with an added apply-only assertion and passed.
+- `lifecycle_native.py` passed using actual Tauri windows, nested KWin and the host
+  Plasma tray. Verified owned start/close/reopen, duplicate activation, external PID
+  preservation, enabled and paused background close, tray Open/Copy/Quit, and disabling
+  sending after hidden close. Pending queue data survived owned shutdown/reopen and
+  delivered once on reconnect. Closing during an incomplete local bulk upload stopped
+  cleanly and disconnected the stream. Core TCP interruption/lost ACK tests, rather
+  than that partial-upload scenario, establish uncertain dispatch/no replay behavior.
+- All live `offline_delivery_cli.py`, `notifications_cli.py`, `lan8a_stabilization.py`
+  and `automatic_network_cli.py` regressions passed with disposable synthetic data.
+  Notification privacy, ID-targeted Copy, history-off operation and automatic-application
+  tests remain intact. No current user clipboard or existing daemon was stopped.
+- Linux workspace all-target Clippy, Windows GNU workspace all-target Clippy (with
+  `RC_x86_64_pc_windows_gnu=/usr/bin/llvm-windres`) and Android ARM64 Rust all-target
+  Clippy passed with warnings denied. Frontend typecheck, lint, production build and
+  formatting passed; Rust formatting and git diff whitespace checks passed.
+
+Limitations: no real login/logout cycle, native Windows execution/CI or physical Android
+acceptance was performed. WebDriver executables are absent, so adjusted historical
+WebDriver walkthroughs were not rerun; the native lifecycle harness supplies the new
+live evidence. A physical peer interrupted specifically during daemon queue dispatch
+remains acceptance work; existing durable Sending recovery is covered by core tests.
+Android Kotlin/APK compilation remains blocked by the recorded missing Gradle/SDK;
+Android restrictions/Share behavior are unchanged apart from hiding the preview toggle,
+which was statically inspected. Previously saved preview booleans remain compatible.
+Notifications are content-free for v0.1.0; actual previews are deferred beyond it.
+No update checker, general file transfer, redesign, commit or push was performed.

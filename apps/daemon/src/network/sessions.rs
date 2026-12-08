@@ -705,6 +705,13 @@ async fn publish(activity: &Shared, peer: NoiseKey, payload: Payload) {
         state.inbox.push(peer, Arc::clone(&payload));
         state.history.clone()
     };
+    #[cfg(target_os = "linux")]
+    {
+        let item = activity.borrow().inbox.latest();
+        if let Some(item) = item {
+            super::notifications::received(activity, item.id);
+        }
+    }
     history
         .record(HistoryDirection::Received, peer, &payload)
         .await;

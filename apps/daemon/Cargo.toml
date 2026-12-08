@@ -31,6 +31,7 @@ tokio = { workspace = true, features = ["sync", "time"] }
 zeroize = "1"
 
 [target.'cfg(any(target_os = "linux", target_os = "windows"))'.dev-dependencies]
+serde_json.workspace = true
 tempfile = "3"
 tokio = { workspace = true, features = ["io-util"] }
 

@@ -48,7 +48,7 @@ official v0.1.0 release platform.
   Automatic synchronization never creates offline queued transfers and must not
   transmit an old clipboard selection merely because a connection or watcher recovers.
 - Notify the user of incoming transfers and provide an explicit manual copy action.
-  Notification content previews are configurable and **hidden by default**.
+  Notifications are **content-free in v0.1.0**. Content previews are deferred until after v0.1.0.
 - Automatic application of incoming content is a separate option, **disabled by
   default**. Receipt and automatic application must not create echo loops.
 - Persistent history is optional and **disabled by default**. Explain storage and
@@ -91,17 +91,45 @@ delivery. Automatic clipboard synchronization stays outside the persistent queue
 See [DEV_STATE.md](DEV_STATE.md#lan-9b-persistent-offline-delivery) for platform
 limitations and remaining acceptance checks.
 
-**Planned for LAN-9C:** closing the desktop window stops the daemon unless automatic
-synchronization is enabled. A pending manual queue alone is not a reason to keep the
-daemon running; unexpired pending work resumes on the next run. Explicit stop must
-remain available. LAN-9C must specify and verify the interactions with paused sync,
-automatic-application-only settings, tray hiding and in-progress transfers, while
-preserving the approved close rule and honest receipt states. Current daemon-survives-
-window-close behavior is not the approved target lifecycle.
+**Implemented on Linux in LAN-9C.2:** opening the desktop starts or connects to the
+daemon. Closing stops only the daemon launched by that GUI session when saved
+automatic sending is disabled. Pending offline work and automatic-application-only
+settings do not retain it. Saved sending enabled, including while paused or while
+monitoring is unavailable, retains the window in the tray. Without a usable tray the
+window stays visible with an explanation. Disabling sending after a background close
+exits the GUI and stops its own daemon on the existing tray refresh (up to 15 seconds,
+or immediately on a menu refresh). Explicit Quit stops its own daemon regardless of
+saved sending; CLI/service daemons and replacements are preserved. The deliberately
+named Stop daemon action remains available to stop a separately managed daemon.
+
+Ownership is a random launch token checked by the daemon over authenticated local
+IPC, rather than a PID or executable-name guess. Startup and close share a serialized
+action gate. Ownership is conservative and session-local: a daemon left after a GUI
+crash is preserved on reattachment until explicit Stop. Native tests cover close/reopen,
+queue resume, external preservation and real Plasma tray Copy; real login/logout and
+physical-peer dispatch interruption acceptance remain distinct limitations in DEV_STATE.
+Unexpired queued work resumes next run; interrupted dispatch keeps uncertainty/no
+replay semantics. Login startup stays opt-in. Windows retains its previous lifecycle.
 
 The encrypted outgoing queue is distinct from optional history. Existing history is
 unencrypted at rest; the queue's encryption must not be presented as encrypting
 that history. Any history-policy changes require their own security/privacy review.
+
+## Notification preview compatibility
+
+**Content previews are deferred until after v0.1.0.** Linux and Android notifications
+remain content-free, with their working Copy actions. The ineffective preview controls
+are hidden from ordinary Settings. Previously serialized preferences remain readable
+for compatibility but cannot enable content exposure. The conservative privacy policy
+and its tests are retained. No protocol revision is introduced for previews.
+
+The current strict peer protocol has no capability negotiation or optional authenticated
+sensitivity metadata channel. Extending Ready/Begin or adding unknown records would
+disconnect existing receivers. All current transfers therefore remain preview-ineligible,
+including older peers, offline and history deliveries. Missing or malformed provenance
+must fail closed in any future extension, and sender classification is not proof that
+content contains no secrets. Preview policy tests use synthetic classification; they do
+not establish supported content previews between devices.
 
 ## Networking, updates and diagnostics
 
@@ -169,10 +197,10 @@ Obtain owner approval of the design direction before implementing that redesign.
 | --- | --- | --- |
 | Pairing and trust | Encrypted LAN pairing, explicit code approvals, persistent revocation and LAN-8A confirmed tombstone recovery | Latest recovery dialogs and physical Android recovery acceptance remain pending |
 | Sharing | Linux manual text/image sharing, opt-in automatic sending/application; Android foreground sharing and Share integration | Latest Android Kotlin/generated bindings/APK generation remain blocked; historical device successes do not accept current changes |
-| Notifications | Incoming item feedback and manual copy exist in the interface | System notifications and configurable hidden-by-default notification previews belong to LAN-9C |
+| Notifications | Content-free native Linux notifications/ID-bound Copy; Android native wiring and bounded volatile inbox | Previews deferred beyond v0.1.0; Android Kotlin/APK/device acceptance remains unverified |
 | History | Opt-in persisted history, restore/resend, retention; unencrypted at rest | Explain its privacy limits. The encrypted outgoing queue is independent of history |
 | Offline delivery | LAN-9B encrypted 24-hour manual queue with cancellation, revocation handling and explicit uncertain receipts; live one-host Linux evidence | Desktop GUI and physical Android acceptance pending |
-| Desktop lifecycle | Daemon currently survives GUI close; tray and opt-in login controls exist | LAN-9C revised close rule and lifecycle acceptance, including a real login cycle |
+| Desktop lifecycle | LAN-9C.2 Linux ownership-aware startup/close/Quit, synchronization-dependent background operation, tray Copy and opt-in login controls; native KWin/Plasma evidence | Real login/logout and physical-peer dispatch interruption acceptance remain open; Windows behavior retained |
 | Networking | LAN-9A Linux automatic physical/private LAN selection, scoped listener/discovery and advanced overrides; one-host live pairing/reconnect evidence | Ambiguous/unsupported topology needs explicit selection; physical phone/DHCP acceptance remains pending |
 | Reliability/bounds | LAN-8A live isolated KWin recovery/fresh-delivery checks; LAN-8B diagnostic bounds and receipt regressions | Remaining compositor/UI/device checks; LAN-11 measured reliability/performance acceptance |
 | Updates and detailed logs | No completed requirement acceptance recorded | LAN-9C optional GitHub notifications and sensitive-content-free detailed local diagnostics |
@@ -191,7 +219,7 @@ correction as a native CI pass, or historical APK builds as generation of the la
 | LAN-8B | IPC bounds and delivery receipt hardening; implemented with focused regression evidence, not blanket release acceptance |
 | LAN-9A | Implemented: automatic Linux networking with focused and one-host live evidence; remaining physical acceptance in DEV_STATE |
 | LAN-9B | Implemented: encrypted persistent offline delivery, with live Linux evidence and remaining acceptance in DEV_STATE |
-| LAN-9C | Planned: notifications, revised daemon lifecycle, optional update checking and optional local diagnostics |
+| LAN-9C | Content-free notifications and Linux lifecycle implemented with recorded acceptance limits; update checking and detailed diagnostics remain planned |
 | LAN-10A | Planned: functional and code-quality audit against this specification |
 | LAN-10B | Planned: security and privacy audit, including legacy protocol/identity compatibility |
 | LAN-11 | Planned: measured performance and reliability, including runtime/persistence latency |

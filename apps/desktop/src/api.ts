@@ -49,6 +49,7 @@ export type HistoryPage = { entries: HistoryEntry[]; more: boolean };
 export type Preview =
   { kind: "text"; text: string } | { kind: "image"; data: string };
 export type ClipboardPreferences = {
+  notification_previews: boolean;
   paused: boolean;
   send: boolean;
   apply: boolean;
@@ -65,6 +66,7 @@ export type DesktopPreferences = {
 };
 export type DesktopNotice = { message: string; error: boolean };
 export type DesktopConfiguration = {
+  managedLifecycle: boolean;
   preferences: DesktopPreferences;
   trayAvailable: boolean;
   startsAtLogin: boolean;
@@ -90,6 +92,9 @@ export const discoveryLabels: Record<DiscoveryState, string> = {
 };
 
 export const api = {
+  quit: () => invoke<void>("quit_application"),
+  setNotificationPreviews: (enabled: boolean) =>
+    invoke<ClipboardPreferences>("set_notification_previews", { enabled }),
   outgoing: () => invoke<Outgoing[]>("outgoing_queue"),
   cancelOutgoing: (id: string) => invoke<void>("cancel_outgoing", { id }),
   automaticNetwork: () => invoke<void>("automatic_network"),

@@ -50,6 +50,11 @@ pub enum StartError {
 
 impl Client {
     pub async fn start_daemon(&self) -> Result<StartOutcome, StartError> {
+        self.start_with_owner(None).await
+    }
+
+    /// The token only identifies this launch; it does not grant IPC authorization.
+    pub async fn start_with_owner(&self, owner: Option<&str>) -> Result<StartOutcome, StartError> {
         let deadline = Instant::now() + START_TIMEOUT;
         let _launch = loop {
             if self.daemon_is_ready(deadline).await? {
@@ -75,6 +80,10 @@ impl Client {
             .map_err(StartError::Executable)?
             .with_file_name(daemon_name);
         let mut command = Command::new(&path);
+        command.env_remove("LYTEBOARD_OWNER_TOKEN");
+        if let Some(owner) = owner {
+            command.env("LYTEBOARD_OWNER_TOKEN", owner);
+        }
         #[cfg(target_os = "linux")]
         command.process_group(0);
         #[cfg(target_os = "windows")]

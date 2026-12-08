@@ -82,8 +82,15 @@ pub async fn run() -> Result<(), DaemonError> {
     let preferences = Preferences::load(profile.clone());
     let history =
         History::start(profile.clone(), preferences.clone()).map_err(DaemonError::History)?;
+    let preferences_for_lifecycle = preferences.clone();
     let (network, network_done) =
         Network::start(profile, history.clone(), preferences).map_err(DaemonError::Network)?;
+    let lifecycle = Arc::new(Lifecycle {
+        owner: std::env::var("LYTEBOARD_OWNER_TOKEN")
+            .ok()
+            .filter(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit())),
+        preferences: preferences_for_lifecycle,
+    });
     let started = Instant::now();
     let connections_accepted = Arc::new(AtomicU64::new(0));
     let mut handlers = JoinSet::new();
@@ -110,7 +117,7 @@ pub async fn run() -> Result<(), DaemonError> {
 
                 if authenticate(&stream).is_ok() {
                     connections_accepted.fetch_add(1, Ordering::Relaxed);
-                    handlers.spawn(handle(stream, started, Arc::clone(&connections_accepted), network.clone(), history.clone(), Arc::clone(&bulk_slots)));
+                    handlers.spawn(handle(stream, started, Arc::clone(&connections_accepted), network.clone(), history.clone(), Arc::clone(&bulk_slots), Arc::clone(&lifecycle)));
                 }
             }
         }
@@ -129,6 +136,11 @@ pub async fn run() -> Result<(), DaemonError> {
     Ok(())
 }
 
+struct Lifecycle {
+    owner: Option<String>,
+    preferences: Preferences,
+}
+
 async fn handle(
     mut stream: LocalStream,
     started: Instant,
@@ -136,6 +148,7 @@ async fn handle(
     network: Network,
     history: History,
     bulk_slots: Arc<Semaphore>,
+    lifecycle: Arc<Lifecycle>,
 ) -> Option<LocalStream> {
     let response = match timeout(REQUEST_TIMEOUT, receive::<Request>(&mut stream)).await {
         Ok(Ok(Request::Ping)) => Response::Pong,
@@ -149,6 +162,19 @@ async fn handle(
         }),
         Ok(Ok(Request::GetVersion)) => Response::Version(lyteboard_core::VERSION.to_owned()),
         Ok(Ok(Request::Shutdown)) => return Some(stream),
+        Ok(Ok(Request::ShutdownOwned { token, unless_sync })) => {
+            let sync = match lifecycle.preferences.values() {
+                Ok(values) => values.send,
+                Err(_) if unless_sync => true, // Unknown state cannot silently stop synchronization.
+                Err(_) => false,
+            };
+            if lifecycle.owner.as_ref() == Some(&token) && !(unless_sync && sync) {
+                return Some(stream);
+            }
+            Response::ShutdownSkipped {
+                sync: unless_sync && sync,
+            }
+        }
         Ok(Ok(Request::Network(Command::BulkUpload {
             peers,
             media,

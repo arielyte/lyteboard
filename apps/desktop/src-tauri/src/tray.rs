@@ -101,6 +101,16 @@ impl Tray for DesktopTray {
                 Box::new(|tray: &mut Self| tray.run_action(toggle_sync)),
             ),
         ];
+        let received = self.info.received_id.clone();
+        entries.push(action(
+            "Copy received content",
+            received.is_some(),
+            Box::new(move |tray: &mut Self| {
+                if let Some(id) = received.clone() {
+                    tray.run_action(move |_| crate::desktop::copy_received(id));
+                }
+            }),
+        ));
         if let Some(last_action) = &self.info.last_action {
             entries.push(
                 StandardItem {
@@ -114,9 +124,9 @@ impl Tray for DesktopTray {
         entries.extend([
             MenuItem::Separator,
             action(
-                "Quit GUI",
+                "Quit",
                 true,
-                Box::new(|tray: &mut Self| tray.app.exit(0)),
+                Box::new(|tray: &mut Self| lifecycle::quit_application(tray.app.clone())),
             ),
             action(
                 "Stop daemon and quit",

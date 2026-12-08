@@ -259,3 +259,18 @@ fn record_size_bounds_and_utf8_validation() {
     invalid.extend([0x61, 0xff]);
     assert!(Record::decode(&invalid).is_err());
 }
+
+#[test]
+fn current_wire_has_no_optional_privacy_or_capability_extension() {
+    let ready = Record::Ready.encode().unwrap();
+    assert!(Record::decode(&ready).is_ok());
+    let mut extended = ready;
+    extended[0] = 0x83; // Three fields instead of two.
+    extended.push(0xf4); // A purported unmarked flag must not be silently accepted.
+    assert!(Record::decode(&extended).is_err());
+    for metadata in [0xf4, 0xf5, 0xf6, 0xa0] {
+        let mut invalid = Record::Ready.encode().unwrap();
+        invalid.push(metadata);
+        assert!(Record::decode(&invalid).is_err());
+    }
+}

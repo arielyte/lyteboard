@@ -32,6 +32,7 @@ pub(super) struct HistorySettings {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Values {
+    pub notification_previews: bool,
     pub listen: Option<SocketAddr>,
     pub discovery: Option<bool>,
     pub send: bool,
@@ -150,15 +151,29 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
+    fn old_preferences_default_to_hidden_and_malformed_preview_flags_are_rejected() {
+        let old: Values = serde_json::from_str("{}").unwrap();
+        assert!(!old.notification_previews);
+        assert!(serde_json::from_str::<Values>(r#"{"notification_previews":"true"}"#).is_err());
+        assert!(serde_json::from_str::<Values>(r#"{"notification_previews":null}"#).is_err());
+    }
+
+    #[test]
     fn defaults_and_updates_survive_restart_in_private_storage() {
         let root = tempfile::tempdir().unwrap();
         let profile = root.path().join("profile");
         let settings = Preferences::load(Some(profile.clone()));
         let initial = settings.values().unwrap();
-        assert!(!initial.send && !initial.apply && initial.history.is_none());
+        assert!(
+            !initial.send
+                && !initial.apply
+                && initial.history.is_none()
+                && !initial.notification_previews
+        );
         assert!(!profile.exists());
         settings
             .update(|values| {
+                values.notification_previews = true;
                 values.send = true;
                 values.recipients.insert([42; 32]);
                 values.history = Some(HistorySettings {
@@ -173,7 +188,10 @@ mod tests {
         let saved = Preferences::load(Some(profile.clone()));
         let values = saved.values().unwrap();
         assert!(
-            values.send && values.recipients.contains(&[42; 32]) && values.history.unwrap().enabled
+            values.notification_previews
+                && values.send
+                && values.recipients.contains(&[42; 32])
+                && values.history.unwrap().enabled
         );
         assert!(saved.update(|values| values.recipients.clear()).is_err());
         drop(saved);

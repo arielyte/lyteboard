@@ -15,6 +15,8 @@ pub(crate) struct Snapshot {
     pub paused: Option<bool>,
     pub can_send: bool,
     pub last_action: Option<String>,
+    #[cfg(target_os = "linux")]
+    pub received_id: Option<String>,
 }
 
 pub(crate) async fn send_selected(app: AppHandle) -> Result<(), String> {
@@ -93,14 +95,25 @@ pub(crate) async fn snapshot(app: &AppHandle) -> Snapshot {
         Ok(_) => {
             snapshot.status = "Daemon running".into();
             snapshot.daemon_running = true;
-            let (network, clipboard) = tokio::join!(
+            let (network, clipboard, received) = tokio::join!(
                 client.network(Command::Status),
-                desktop::clipboard_preferences()
+                desktop::clipboard_preferences(),
+                client.network(Command::LatestReceived)
             );
+            #[cfg(target_os = "linux")]
+            if let Ok(Reply::LatestReceived(Some(item))) = received {
+                snapshot.received_id = Some(hex::encode(item.id));
+            }
+            #[cfg(target_os = "windows")]
+            let _ = received;
             if let Ok(Reply::Status { sessions, .. }) = network {
                 snapshot.status = format!("Daemon running · {sessions} connected");
             }
-            snapshot.paused = clipboard.ok().map(|prefs| prefs.paused);
+            if let Ok(prefs) = clipboard {
+                snapshot.paused = Some(prefs.paused);
+                #[cfg(target_os = "linux")]
+                lifecycle::background_changed(app, prefs.send);
+            }
             snapshot.can_send = !state.recipients.lock().expect("tray recipients").is_empty();
         }
         Err(ClientError::Offline) => snapshot.status = "Daemon offline".into(),
