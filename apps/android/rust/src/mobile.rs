@@ -30,7 +30,7 @@ pub enum MobileError {
 }
 
 impl MobileError {
-    fn message(message: impl Into<String>) -> Self {
+    pub(crate) fn message(message: impl Into<String>) -> Self {
         Self::Operation {
             message: message.into(),
         }

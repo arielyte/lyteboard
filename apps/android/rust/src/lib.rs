@@ -19,3 +19,6 @@ pub fn core_info() -> CoreInfo {
 #[cfg(target_os = "android")]
 mod keystore;
 mod mobile;
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod maintenance;

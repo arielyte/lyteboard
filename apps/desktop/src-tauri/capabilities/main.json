@@ -3,6 +3,12 @@
   "description": "Device management and clipboard sharing for the local Lyteboard window.",
   "windows": ["main"],
   "permissions": [
+    "allow-support-settings",
+    "allow-save-support",
+    "allow-clear-diagnostics",
+    "allow-open-diagnostics",
+    "allow-open-releases",
+    "allow-check-updates",
     "allow-quit-application",
     "allow-daemon-status",
     "allow-devices-snapshot",

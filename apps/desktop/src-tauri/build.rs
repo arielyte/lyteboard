@@ -1,5 +1,11 @@
 fn main() {
     let manifest = tauri_build::AppManifest::new().commands(&[
+        "support_settings",
+        "save_support",
+        "clear_diagnostics",
+        "open_diagnostics",
+        "open_releases",
+        "check_updates",
         "quit_application",
         "daemon_status",
         "devices_snapshot",

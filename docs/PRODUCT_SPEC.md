@@ -142,18 +142,39 @@ firewalls and discovery failures through guided troubleshooting. Keep advanced
 listener/address controls available but hidden in Settings. Never weaken a firewall
 automatically.
 
-**LAN-9C:** offer optional GitHub update notifications, without automatic download or
-installation. Clipboard sharing must continue to work without internet access. Update
-checking is a separate optional internet interaction with GitHub, not a cloud transport
-for clipboard content, account system or telemetry channel. Its consent/default,
-frequency, failure behavior and minimal request data must be defined before acceptance;
-no enabled-by-default update check is authorized by this specification.
+**LAN-9C.3 implemented in source:** optional stable GitHub Releases checking is off
+by default. Linux and Android Settings provide consent, manual Check for updates and
+an official GitHub Releases link. Automatic attempts are admitted at most once per
+24 hours, persisted before HTTP even when the attempt fails; a manual request is an
+explicit exception and works without automatic opt-in. Checks run asynchronously while
+the application is running (Android in the foreground), with no daemon dependency.
+Clipboard sharing works without internet. Nothing downloads or installs executable
+updates. Requests use the fixed official `arielyte/lyteboard` releases/latest endpoint,
+a generic User-Agent and no identifiers, clipboard/trust data or diagnostics. GitHub
+necessarily sees the source IP and ordinary HTTPS request metadata.
 
-Offer optional detailed local diagnostic logs excluding sensitive content. They must
-not record clipboard/file payloads, previews, invitation secrets, comparison codes,
-private keys or credentials. Define bounded retention, relevant metadata/redaction
-and user controls before release. Logging must not silently enable uploads or telemetry.
-Existing concise error reporting is not proof this detailed-log requirement is delivered.
+Stable tags are compared using SemVer precedence, excluding drafts/prereleases and
+ignoring build metadata. Responses are limited to 64 KiB, HTTPS redirects are disabled,
+and connection/read/total deadlines bound adapter work. Linux uses curl (runtime
+dependency) with personal curl configuration disabled and a 12-second outer timeout;
+Android uses native HTTPS timeouts and a read deadline. Failures, missing releases,
+rate limits and malformed data report concise guidance without affecting sharing.
+Linux offers native/in-app availability feedback; Android currently uses in-app feedback.
+Android Kotlin/APK/device verification remains outstanding despite Rust bridge checks.
+
+Optional detailed local diagnostics are also off by default. The implemented diagnostic
+store accepts fixed timestamped event categories only: application/daemon startup,
+maintenance/update outcomes, accepted incoming content and shutdown. No payloads,
+previews, raw frames, invitations, pairing codes, keys, device identities or free-form
+error/response strings enter this store. Existing concise stderr reporting remains
+separate. Settings exposes opt-in, Open logs on Linux, View logs on Android and Clear.
+Logs use private directories/files (0700/0600), atomic bounded replacement, at most
+256 events/64 KiB, and seven-day age cleanup on subsequent access/writes. Disabled
+logging creates no new events and existing logs remain subject to retention; applications
+that are stopped cannot perform cleanup until next access. An atomic replacement may
+transiently require an additional bounded temporary file. Clearing is not secure erase.
+There is no reporting, upload, analytics or telemetry mechanism. Verification evidence
+and remaining acceptance limits are in the latest DEV_STATE checkpoint.
 
 ## Security and engineering invariants
 
@@ -203,7 +224,7 @@ Obtain owner approval of the design direction before implementing that redesign.
 | Desktop lifecycle | LAN-9C.2 Linux ownership-aware startup/close/Quit, synchronization-dependent background operation, tray Copy and opt-in login controls; native KWin/Plasma evidence | Real login/logout and physical-peer dispatch interruption acceptance remain open; Windows behavior retained |
 | Networking | LAN-9A Linux automatic physical/private LAN selection, scoped listener/discovery and advanced overrides; one-host live pairing/reconnect evidence | Ambiguous/unsupported topology needs explicit selection; physical phone/DHCP acceptance remains pending |
 | Reliability/bounds | LAN-8A live isolated KWin recovery/fresh-delivery checks; LAN-8B diagnostic bounds and receipt regressions | Remaining compositor/UI/device checks; LAN-11 measured reliability/performance acceptance |
-| Updates and detailed logs | No completed requirement acceptance recorded | LAN-9C optional GitHub notifications and sensitive-content-free detailed local diagnostics |
+| Updates and detailed logs | LAN-9C.3 default-off update checks and bounded typed local diagnostics; deterministic Rust and Linux lifecycle evidence | Android Kotlin/APK/device and live internet/UI acceptance remain distinct from mocked tests |
 | Distribution | Local source-based Linux installer and historical debug APK builds exist | LAN-13 one Linux download and signed release APK on GitHub Releases; not yet delivered |
 | Windows | Foundation, clipboard and desktop code retained; cross-compilation evidence exists | Native acceptance/distribution deferred; CI #20 fixture correction still needs native CI confirmation |
 
@@ -219,7 +240,7 @@ correction as a native CI pass, or historical APK builds as generation of the la
 | LAN-8B | IPC bounds and delivery receipt hardening; implemented with focused regression evidence, not blanket release acceptance |
 | LAN-9A | Implemented: automatic Linux networking with focused and one-host live evidence; remaining physical acceptance in DEV_STATE |
 | LAN-9B | Implemented: encrypted persistent offline delivery, with live Linux evidence and remaining acceptance in DEV_STATE |
-| LAN-9C | Content-free notifications and Linux lifecycle implemented with recorded acceptance limits; update checking and detailed diagnostics remain planned |
+| LAN-9C | Content-free notifications, Linux lifecycle, optional updates and local diagnostics implemented in source with recorded platform/acceptance limits |
 | LAN-10A | Planned: functional and code-quality audit against this specification |
 | LAN-10B | Planned: security and privacy audit, including legacy protocol/identity compatibility |
 | LAN-11 | Planned: measured performance and reliability, including runtime/persistence latency |

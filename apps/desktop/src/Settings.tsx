@@ -8,6 +8,7 @@ import {
   type DesktopConfiguration,
   type HistoryConfiguration,
   type HistoryLimits,
+  type SupportChoices,
 } from "./api";
 import type { Connection, Theme } from "./App";
 
@@ -210,6 +211,7 @@ export function Settings({
           </details>
         </section>
       )}
+      {desktop?.managedLifecycle && <SupportSettings />}
       <section className="setting-group">
         <h2>Privacy</h2>
         <ul className="privacy-list">
@@ -643,5 +645,108 @@ function SavedPreferences({
         )}
       </section>
     </>
+  );
+}
+
+function SupportSettings() {
+  const [choices, setChoices] = useState<SupportChoices>({
+    updates: false,
+    diagnostics: false,
+    last_check: 0,
+  });
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(true);
+  useEffect(() => {
+    void api
+      .support()
+      .then(setChoices)
+      .catch((e) => setMessage(errorMessage(e)))
+      .finally(() => setBusy(false));
+  }, []);
+  async function run(action: () => Promise<unknown>) {
+    setBusy(true);
+    try {
+      await action();
+    } catch (e) {
+      setMessage(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <section className="setting-group">
+      <h2>Updates and diagnostics</h2>
+      <p>
+        Update checks contact GitHub with your IP address and a generic app
+        identifier. No clipboard or device information is sent. Checks never
+        install updates.
+      </p>
+      <label>
+        Check for updates automatically
+        <input
+          type="checkbox"
+          disabled={busy}
+          checked={choices.updates}
+          onChange={(e) =>
+            void run(async () =>
+              setChoices(
+                await api.saveSupport(e.target.checked, choices.diagnostics),
+              ),
+            )
+          }
+        />
+      </label>
+      <button
+        disabled={busy}
+        onClick={() =>
+          void run(async () =>
+            setMessage(
+              (await api.checkUpdates())
+                ? "A newer stable release is available."
+                : "No newer stable release found.",
+            ),
+          )
+        }
+      >
+        Check for updates
+      </button>
+      <button onClick={() => void run(api.openReleases)}>
+        Open GitHub Releases
+      </button>
+      <label>
+        Detailed local diagnostics
+        <input
+          type="checkbox"
+          disabled={busy}
+          checked={choices.diagnostics}
+          onChange={(e) =>
+            void run(async () =>
+              setChoices(
+                await api.saveSupport(choices.updates, e.target.checked),
+              ),
+            )
+          }
+        />
+      </label>
+      <p>
+        Local event categories only; no clipboard, pairing secrets or uploads.
+        At most 256 events, 64 KiB and seven days. Disabling keeps existing
+        logs.
+      </p>
+      <button onClick={() => void run(api.openDiagnostics)}>
+        Open diagnostic logs
+      </button>
+      <button
+        onClick={() =>
+          void run(async () => {
+            await api.clearDiagnostics();
+            setMessage("Logs cleared.");
+          })
+        }
+      >
+        Clear logs
+      </button>
+      <p role="status">{message}</p>
+    </section>
   );
 }

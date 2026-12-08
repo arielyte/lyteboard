@@ -17,3 +17,6 @@ pub mod peer;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod notification;
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub mod support;

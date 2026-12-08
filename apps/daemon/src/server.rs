@@ -76,6 +76,8 @@ pub async fn run() -> Result<(), DaemonError> {
         }
     };
     tokio::pin!(shutdown);
+    #[cfg(target_os = "linux")]
+    lyteboard_core::support::local_event(lyteboard_core::support::Event::ApplicationOpened);
     let endpoint = Endpoint::from_env()?;
     let server = ServerSocket::bind(&endpoint).await?;
     let profile = profile_path();
@@ -123,6 +125,8 @@ pub async fn run() -> Result<(), DaemonError> {
         }
     };
 
+    #[cfg(target_os = "linux")]
+    lyteboard_core::support::local_event(lyteboard_core::support::Event::ShutdownRequested);
     handlers.shutdown().await;
     drop(network);
     let _ = timeout(Duration::from_millis(500), network_done).await;

@@ -23,7 +23,7 @@ and signing requirements.
 | LAN-8B | IPC bounds and delivery receipt hardening | Implemented with focused tests; see evidence below |
 | LAN-9A | Automatic networking | Implemented with focused and one-host Linux evidence; physical acceptance pending |
 | LAN-9B | Persistent offline delivery | Implemented with live Linux and Rust regression evidence; desktop GUI and physical Android acceptance pending |
-| LAN-9C | Notifications, daemon lifecycle and optional update checking | Content-free notifications and Linux lifecycle implemented with acceptance limits below; updates/detailed logs planned |
+| LAN-9C | Notifications, daemon lifecycle and optional update checking | Content-free notifications, Linux lifecycle, optional update checking and local diagnostics implemented with acceptance limits below |
 | LAN-10A | Functional and code-quality audit | Planned |
 | LAN-10B | Security and privacy audit | Planned; includes legacy protocol/identity compatibility review |
 | LAN-11 | Performance and reliability | Planned; includes measured LAN runtime/persistence latency |
@@ -1719,3 +1719,89 @@ Android restrictions/Share behavior are unchanged apart from hiding the preview 
 which was statically inspected. Previously saved preview booleans remain compatible.
 Notifications are content-free for v0.1.0; actual previews are deferred beyond it.
 No update checker, general file transfer, redesign, commit or push was performed.
+
+## LAN-9C.3 maintenance implementation checkpoint
+
+Added shared default-off update consent/cooldown persistence and typed local diagnostic
+store (256 events/64 KiB, seven-day cleanup on writes, private atomic files/lock). Added
+strict stable release parsing with SemVer comparison and fixed official release URLs.
+Linux Settings and asynchronous curl adapter are wired; Android Settings, native HTTPS
+adapter and UniFFI storage/parser bridge are wired. Automatic checks claim the persisted
+24-hour slot before networking, even on failure; manual checks are explicit requests.
+No startup/sharing path awaits HTTP. Verification and adapter hardening are in progress;
+Android Kotlin remains statically inspected only. LAN-9B/9C.2 work is preserved.
+
+
+### LAN-9C.3 final implementation and verification — 2026-12-08
+
+Implemented default-off update/diagnostic consent in Linux and Android Settings. Linux
+uses installed curl (no updater framework, config disabled, fixed HTTPS endpoint,
+redirects disabled, 64-KiB response limit, 5-second connect/10-second HTTP/12-second
+outer deadline). Android uses HttpsURLConnection, 5-second connect/read timeouts,
+a 10-second read/response deadline with remaining-time checks, no redirects and a
+64-KiB read ceiling. Android API-26 compatibility review replaced readNBytes with an
+explicit bounded loop. Platform DNS resolution remains controlled by the OS. Nothing
+downloads/installs updates. GitHub receives IP/generic User-Agent; no app data is sent.
+Manual checks explicitly permit an HTTP attempt even with automatic consent off.
+Automatic attempts persist their 24-hour slot before HTTP, including errors/rate limits;
+clock rollback conservatively suppresses automatic admission. Linux concurrency is one
+HTTP check; Android serializes checks in the view model. Timers run hourly while the
+GUI exists/Android is foreground, with Android also checking admission on foreground
+entry. Startup and clipboard operations do not await HTTP. Newer stable availability
+uses Linux native/in-app feedback and Android in-app feedback plus release-page actions.
+
+The shared parser uses existing-lockfile SemVer support (the only added direct core
+dependency), requires release fields, rejects malformed versions, excludes draft and
+prerelease flags/tags, compares precedence without build metadata, and constructs only
+official release URLs. Tests use mocked JSON/process outcomes, not a published release.
+
+Detailed diagnostics are timestamped typed categories, never arbitrary strings. Linux
+records GUI/daemon opening, periodic maintenance, update outcomes, incoming acceptance
+and shutdown. Android records opening/maintenance, update outcomes and incoming acceptance.
+Private settings/logs live in `$XDG_CONFIG_HOME/lyteboard/support` (HOME fallback) or
+Android noBackupFilesDir/support. Store locking is nonblocking; diagnostics are best
+effort and cannot stop sharing on storage/busy errors. Count eviction caps 256 events;
+serialized files are limited to 64 KiB and expire entries older than seven days on
+access/writes, including after disabling. Atomic writes can temporarily use one extra
+bounded file. Disabling does not immediately erase retained entries. Clear is explicit;
+Linux opens the folder and Android can view the bounded log in Settings. No uploader
+exists. Damaged logs can be cleared without making support settings inaccessible.
+
+Inspected existing logging: daemon startup emits PID; IPC worker/daemon startup errors
+emit concise operational errors; Unix socket cleanup emits its path/OS error. No current
+statement prints clipboard bytes, frames, keys, invitations or comparison codes. These
+legacy stderr messages are not ingested into detailed diagnostics. Event enum serialization
+prevents accidental UI errors, HTTP bodies or clipboard data entering the new store.
+
+Verification:
+- Full affected Rust run passed **122 tests**, including lifecycle/ownership and managed
+  login-entry regressions. Subsequent support-focused reruns passed after retention
+  hardening (four core tests selected by `support`, two desktop adapter tests).
+- Deterministic tests cover SemVer/build precedence, stable selection, malformed/oversized
+  responses, rate limits, missing releases, offline adapter errors, actual subprocess
+  timeout handling, disabled admission, manual admission, restart consent/cooldown,
+  clock rollback, log count/age eviction, private permissions and Clear.
+- Native `lifecycle_native.py` passed against Tauri/KWin/Plasma, including GUI-owned close/
+  reopen, external preservation, paused/background tray Copy/Quit, queue persistence/
+  once-only resume and incomplete-upload shutdown. A mock curl executable recorded
+  no invocations with automatic checking disabled. No live release/API request was
+  needed or made by verification. This preserves the LAN-9B/9C.2 checkpoint evidence.
+- Linux workspace, Windows GNU workspace (LLVM windres override) and Android ARM64
+  all-target Clippy passed with warnings denied. Frontend typecheck/lint/build/Prettier,
+  Rust formatting and diff whitespace checks passed. Windows support commands are
+  inert and controls remain hidden; no Windows update/log functionality was enabled.
+
+Remaining limits: Android Kotlin/APK compilation is still blocked by the existing
+Gradle/SDK gaps. Kotlin HTTPS, consent/timer, log-view/clear and UniFFI names/unsigned
+arguments were inspected statically only; Android device and UI/network-error acceptance
+are not established by Rust compilation. Live GitHub availability and native update
+notification interaction were not acceptance-tested; fixtures cover their deterministic
+logic. The real login/logout and physical dispatch interruption gaps from LAN-9C.2
+remain. No installer, protocol revision, general file transfer, redesign, commit or push.
+
+Final small hardening: the saved last-check timestamp is nullable rather than using
+zero as a sentinel, so an epoch-zero clock cannot trigger repeated automatic checks.
+The cooldown/persistence regression now covers that case and passed. Support-focused
+core tests and all three Clippy targets were rerun successfully afterward; frontend
+checks and diff/format checks also passed. Maintenance Settings remain accessible on
+Linux even if the sharing daemon is offline. No HTTP verification request was made.

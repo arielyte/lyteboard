@@ -698,6 +698,8 @@ async fn handle_bulk(
 }
 
 async fn publish(activity: &Shared, peer: NoiseKey, payload: Payload) {
+    #[cfg(target_os = "linux")]
+    lyteboard_core::support::local_event(lyteboard_core::support::Event::IncomingAccepted);
     let payload = Arc::new(payload);
     let history = {
         let mut state = activity.borrow_mut();

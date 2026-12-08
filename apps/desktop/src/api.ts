@@ -91,7 +91,19 @@ export const discoveryLabels: Record<DiscoveryState, string> = {
   unavailable: "Unavailable",
 };
 
+export type SupportChoices = {
+  updates: boolean;
+  diagnostics: boolean;
+  last_check: number | null;
+};
 export const api = {
+  support: () => invoke<SupportChoices>("support_settings"),
+  saveSupport: (updates: boolean, diagnostics: boolean) =>
+    invoke<SupportChoices>("save_support", { updates, diagnostics }),
+  checkUpdates: () => invoke<string | null>("check_updates", { manual: true }),
+  openReleases: () => invoke<void>("open_releases"),
+  openDiagnostics: () => invoke<void>("open_diagnostics"),
+  clearDiagnostics: () => invoke<void>("clear_diagnostics"),
   quit: () => invoke<void>("quit_application"),
   setNotificationPreviews: (enabled: boolean) =>
     invoke<ClipboardPreferences>("set_notification_previews", { enabled }),

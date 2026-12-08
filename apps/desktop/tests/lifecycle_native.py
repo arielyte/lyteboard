@@ -35,6 +35,13 @@ with tempfile.TemporaryDirectory(prefix="lyteboard-lifecycle-") as directory, Ex
     root = Path(directory)
     env = isolated_keyring(root, cleanup)
     env.update(LYTEBOARD_DISCOVERY="off", LYTEBOARD_HISTORY="off")
+    mock_bin = root / "mock-http"
+    mock_bin.mkdir()
+    marker = root / "unexpected-update-request"
+    mock = mock_bin / "curl"
+    mock.write_text(f"#!/bin/sh\ntouch '{marker}'\nexit 1\n")
+    mock.chmod(0o700)
+    env["PATH"] = str(mock_bin) + os.pathsep + env["PATH"]
     a, b = [Device(root, name, env) for name in ("Alpha", "Beta")]
     clip = KwinSelection(root, a, cleanup)
     compositor_bus = (root / "kwin-Alpha/bus-address").read_text().strip()
@@ -153,5 +160,6 @@ with tempfile.TemporaryDirectory(prefix="lyteboard-lifecycle-") as directory, Ex
     wait_for(lambda: gui.poll() is not None)
     assert stream.recv(1) == b""
     assert a.run("ping", check=False).returncode != 0
+    assert not marker.exists(), "Disabled automatic updates invoked HTTP"
     print("PASS: queue survives owned close/reopen and resumes once; shutdown aborts incomplete upload")
     print("PASS: native KWin owned startup/close/reopen, duplicate GUI/daemon prevention, external preservation, enabled/paused close retention, background tray Copy, explicit Quit")

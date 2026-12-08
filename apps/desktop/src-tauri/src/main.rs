@@ -1,4 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#[cfg(target_os = "windows")]
+#[path = "support_windows.rs"]
+mod support;
+#[cfg(target_os = "windows")]
+use support::*;
+#[cfg(target_os = "linux")]
+mod support;
+#[cfg(target_os = "linux")]
+use support::*;
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod desktop;
@@ -45,10 +54,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     tauri::Builder::default()
         .setup(move |app| {
             lifecycle::setup(app, instance);
+            #[cfg(target_os = "linux")]
+            support::setup(app.handle().clone());
             Ok(())
         })
         .on_window_event(lifecycle::window_event)
         .invoke_handler(tauri::generate_handler![
+            support_settings,
+            save_support,
+            clear_diagnostics,
+            open_diagnostics,
+            open_releases,
+            check_updates,
             quit_application,
             daemon_status,
             devices_snapshot,

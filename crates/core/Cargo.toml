@@ -52,3 +52,6 @@ features = ["alloc"]
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies.hkdf]
 version = "0.13"
+
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies.semver]
+version = "1"

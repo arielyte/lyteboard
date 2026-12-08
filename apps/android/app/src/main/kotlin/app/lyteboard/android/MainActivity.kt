@@ -13,6 +13,13 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.lyteboard.core.Connection
+import app.lyteboard.core.saveSupport
+import app.lyteboard.core.clearDiagnostics
+import app.lyteboard.core.diagnosticEvent
+import app.lyteboard.core.claimUpdate
+import app.lyteboard.core.releaseUpdate
+import app.lyteboard.core.supportSettings
+import app.lyteboard.core.diagnosticLogs as loadDiagnosticLogs
 import app.lyteboard.core.Kind
 import app.lyteboard.core.Mobile
 import app.lyteboard.core.Snapshot
@@ -121,7 +128,82 @@ internal class PeerModel(application: Application) : AndroidViewModel(applicatio
     ))
         private set
 
-    init { open() }
+    private val supportPath get() = app.noBackupFilesDir.resolve("support").absolutePath
+    var updateChecks by mutableStateOf(false); private set
+    var diagnosticLogs by mutableStateOf(false); private set
+    var supportStatus by mutableStateOf(""); private set
+    private var checkingUpdates = false
+
+    fun setSupport(updates: Boolean, diagnostics: Boolean) {
+        viewModelScope.launch { safely {
+            withContext(Dispatchers.IO) { saveSupport(supportPath, updates, diagnostics) }
+            updateChecks = updates; diagnosticLogs = diagnostics
+        } }
+    }
+    var diagnosticText by mutableStateOf(""); private set
+    fun viewLogs() { viewModelScope.launch { safely { diagnosticText = withContext(Dispatchers.IO) { loadDiagnosticLogs(supportPath) } } } }
+    fun clearLogs() { viewModelScope.launch { safely { withContext(Dispatchers.IO) { clearDiagnostics(supportPath) }; supportStatus = "Logs cleared."; diagnosticText = "" } } }
+    fun logSupport(kind: UByte) { viewModelScope.launch(Dispatchers.IO) {
+        runCatching { diagnosticEvent(supportPath, (System.currentTimeMillis()/1000).toULong(), kind) }
+    } }
+    fun checkUpdates(manual: Boolean = true) {
+        if (checkingUpdates) return
+        checkingUpdates = true
+        viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    if (!claimUpdate(supportPath, manual, (System.currentTimeMillis()/1000).toULong())) return@withContext null
+                    runCatching { diagnosticEvent(supportPath, (System.currentTimeMillis()/1000).toULong(), 1u) }
+                    val connection = java.net.URL("https://api.github.com/repos/arielyte/lyteboard/releases/latest").openConnection() as javax.net.ssl.HttpsURLConnection
+                    try {
+                        connection.connectTimeout = 5000; connection.readTimeout = 5000
+                        connection.instanceFollowRedirects = false
+                        connection.setRequestProperty("User-Agent", "Lyteboard-update-check")
+                        connection.setRequestProperty("Accept", "application/vnd.github+json")
+                        val deadline = System.nanoTime() + 10_000_000_000L
+                        check(connection.responseCode == 200) { when(connection.responseCode) { 404 -> "No stable release is available yet."; 403, 429 -> "GitHub rate limit reached. Try later."; else -> "GitHub unavailable. Try later." } }
+                        val bytes = connection.inputStream.use { input ->
+                            val output = java.io.ByteArrayOutputStream()
+                            val buffer = ByteArray(4096)
+                            while (true) {
+                                check(System.nanoTime() < deadline) { "Update check timed out." }
+                                connection.readTimeout = ((deadline - System.nanoTime()) / 1_000_000L).coerceIn(1, 5000).toInt()
+                                val count = input.read(buffer, 0, minOf(buffer.size, 65537 - output.size()))
+                                if (count < 0) break
+                                output.write(buffer, 0, count)
+                                check(output.size() <= 65536) { "Release response too large." }
+                            }
+                            output.toByteArray()
+                        }
+                        check(bytes.size <= 65536) { "Release response too large." }
+                        releaseUpdate(bytes) ?: "current"
+                    } finally { connection.disconnect() }
+                }
+                if (result != null) {
+                    supportStatus = if (result == "current") "No newer stable release found." else "A newer stable release is available on GitHub."
+                    logSupport(if(result == "current") 3u else 2u)
+                    if (result != "current") report(supportStatus)
+                }
+            } catch (failure: Exception) {
+                supportStatus = when(failure) {
+                    is java.net.SocketTimeoutException -> "Update check timed out. Try later."
+                    is IllegalStateException -> failure.message ?: "Update check unavailable."
+                    else -> "Could not check updates. Check internet access or try later."
+                }
+                logSupport(4u)
+            }
+            finally { checkingUpdates = false }
+        }
+    }
+
+    init {
+        open()
+        viewModelScope.launch {
+            safely { val c = withContext(Dispatchers.IO) { supportSettings(supportPath) }; updateChecks=c.updates; diagnosticLogs=c.diagnostics }
+            logSupport(0u)
+            while (true) { if (visible) { checkUpdates(false); logSupport(8u) }; delay(3600000) }
+        }
+    }
 
     fun open() {
         if (opening || mobile != null) return
@@ -151,6 +233,7 @@ internal class PeerModel(application: Application) : AndroidViewModel(applicatio
         visible = value
         if (value) {
             mobile?.let(::start)
+            checkUpdates(false)
         } else {
             discovery?.close()
             discovery = null
@@ -182,6 +265,7 @@ internal class PeerModel(application: Application) : AndroidViewModel(applicatio
                     repeat(16) {
                         val received = endpoint.nextReceivedNotification() ?: return@repeat
                         IncomingNotifications.post(app, received, endpoint.notificationPreview(received.sequence, notificationPreviews))
+                        logSupport(5u)
                     }
                     if (historyEnabled) {
                         val limits = retention

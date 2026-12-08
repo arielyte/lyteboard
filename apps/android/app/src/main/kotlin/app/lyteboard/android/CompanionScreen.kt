@@ -263,6 +263,15 @@ internal fun CompanionScreen(model: PeerModel) = CompanionTheme(model.appearance
                     }
                     item {
                         Panel {
+                            Toggle("Automatic update checks", "Optional GitHub request at most once daily while open. No installation or clipboard data sent.", model.updateChecks) { model.setSupport(it, model.diagnosticLogs) }
+                            TextButton(onClick = { model.checkUpdates() }) { Text("Check for updates") }
+                            TextButton(onClick = { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://github.com/arielyte/lyteboard/releases/latest"))) }) { Text("Open GitHub Releases") }
+                            Toggle("Detailed local diagnostics", "Local event categories only; no payloads or uploads. Up to 256 events/64 KiB/seven days. Disabling keeps logs.", model.diagnosticLogs) { model.setSupport(model.updateChecks, it) }
+                            Muted("Logs: ${context.noBackupFilesDir}/support/diagnostics.json")
+                            TextButton(onClick = model::viewLogs) { Text("View diagnostic logs") }
+                            if (model.diagnosticText.isNotEmpty()) Muted(model.diagnosticText)
+                            TextButton(onClick = model::clearLogs) { Text("Clear logs") }
+                            Muted(model.supportStatus)
                             Text("Outgoing transfers", style = MaterialTheme.typography.titleSmall)
                             snapshot?.outgoingError?.let { Muted(it) }
                             if (snapshot?.outgoing.orEmpty().any { it.state == "Uncertain" }) {
