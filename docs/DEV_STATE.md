@@ -45,9 +45,10 @@ Key differences between current behavior and the approved target:
 - GitHub update notifications, detailed sensitive-content-free local logs, final smoky
   restrained UI styling and downloadable release packaging are planned, not accepted.
 
-Open verification is preserved: current Android Kotlin/generated-binding integration
-and APK generation remain blocked by the missing Gradle/toolchain cache; historical
-APK/device success does not verify the latest code. Windows CI #20's inherited-sidecar
+Android build recovery now confirms current Kotlin/UniFFI compilation, signed debug APKs,
+lint and emulator LAN/offline-queue/maintenance checks using recovered cached tooling.
+Physical Samsung acceptance remains pending; see the latest recovery checkpoint.
+Windows CI #20's inherited-sidecar
 fixture correction still needs native CI confirmation; the owner mismatch remains a
 hypothesis. Native Windows acceptance/distribution is deferred, not silently passed.
 Latest GUI recovery dialogs, physical Android recovery, a real login cycle and remaining
@@ -1805,3 +1806,161 @@ The cooldown/persistence regression now covers that case and passed. Support-foc
 core tests and all three Clippy targets were rerun successfully afterward; frontend
 checks and diff/format checks also passed. Maintenance Settings remain accessible on
 Linux even if the sharing daemon is offline. No HTTP verification request was made.
+
+## Android build recovery — environment checkpoint
+
+Feature freeze respected. System Java is 27, no JAVA_HOME/ANDROID_HOME overrides,
+/opt/android-sdk contains only platform-tools. Host ADB works but lists no devices.
+A complete historical toolchain was located inside apps/android/build/tooling:
+zulu21.54.201-ca-jdk21.0.13.1-linux_x64, SDK platform 36, build-tools 36.0.0,
+NDK 28.2.13676358, Gradle caches, and android-home/debug.keystore. Reuse these;
+no system JDK/SDK installation or dependency upgrade is necessary. Download probes
+outside the sandbox succeeded; Gradle 8.14.8 and command-line-tools ZIP checksums match
+repository pins. Extra downloaded JDK/tools remain uninstalled under /tmp. Signing
+certificate comparison and the current Kotlin/build verification are in progress.
+No device was installed/uninstalled and no signing key was generated or replaced.
+
+### Android recovery compilation checkpoint
+
+Reused the complete workspace-local historical toolchain and pinned Gradle 8.14.8 cache.
+Host execution is required because sandbox Gradle cannot create its network lock helper.
+Original debug key at apps/android/build/tooling/android-home/debug.keystore matches the
+historical APK certificate (SHA-256 3b60e98b120d8a2934fe1352b3c9305296593f98e0db80f10805d5a4e5cfc42e).
+Used the existing lyteboardDebugKeystore override; no key was generated or replaced.
+Kotlin compilation found a JVM signature clash between the delegated notificationPreviews
+setter and setNotificationPreviews. Renamed that internal method updateNotificationPreviews;
+no behavior/settings format change. Current ARM64 release library and UniFFI bindings
+regenerated; compileDebugKotlin, lintDebug, assembleDebug and assembleDebugAndroidTest
+succeeded (78 tasks, 46 seconds). Lint: zero errors/eight warnings. Unit-test task is
+NO-SOURCE, not a passing unit test suite. New APK certificate still matches the recovered
+key; 16-KiB zipalign check passed. Disposable API-36 emulator boot/runtime verification
+is in progress; physical device enumeration remains empty except that emulator.
+
+### Android runtime recovery checkpoint
+
+The cached API-36 x86_64 Google APIs image booted as a new disposable AVD on port 5584
+with ARM64 native-bridge support. Physical devices remain absent. The existing emulator
+LAN harness passed two-peer pairing, Unicode text, PNG/JPEG/WebP in both directions,
+foreground clipboard, Share intent, history retention, connection/address recovery,
+identity/trust persistence and revocation. Corrected two stale test assumptions: force
+loopback explicitly before the emulator's 10.0.2.2 QR-hint substitution (LAN-9A now picks
+a physical interface), and grant notification permission only on this disposable test
+app before UI assertions. No production assertions/security rules were weakened.
+
+A separate activity launch revealed real maintenance storage failure: generic desktop
+ancestor validation cannot traverse Android /data parents. Added Android support-child
+opening using the same Context.getNoBackupFilesDir trust boundary as existing peer storage:
+fixed support child, mkdirat 0700, no-follow open and exact private-owner/mode validation.
+No Linux storage checks were loosened. Added on-device instrumentation for maintenance
+consent persistence, disabled-update admission and diagnostics write/view/clear, plus
+Android persistent outbox/cancel/restart/delivery regression operations. Rebuild and
+expanded emulator verification are in progress. The recovered keystore was copied
+byte-for-byte to the previously absent ~/.android/debug.keystore with exclusive create
+and mode 0600; building with a different ANDROID_USER_HOME and no override succeeded.
+
+### Android recovery final evidence — 2026-12-08
+
+Functional feature freeze remains in effect. Only demonstrated defects were corrected:
+(1) the Kotlin delegated setter/method JVM signature clash; (2) Android maintenance
+private-directory opening. The latter uses the same trusted Android Context no-backup
+boundary as peer storage, with a fixed support child, no-follow opening and exact app
+ownership/0700 directory checks. On the emulator, choices, diagnostics and lock files
+were confirmed 0600. Linux ancestor-validation rules remain unchanged.
+
+The final expanded emulator harness passed: NSD local advertisement resolution,
+explicit two-peer verification/approval, bidirectional Unicode text and PNG/JPEG/WebP,
+foreground copy/send, Android Share intent, opt-in history/retention, address-change
+reconnection, identity/trust restart persistence and revocation. Added instrumentation
+confirmed maintenance settings reopen/persistence, disabled automatic-update admission,
+local diagnostic write/view/clear, and Android offline queue persistence across process
+restart, cancellation, online-only rejection and exactly one accepted receipt on reconnect.
+Pairing uses an emulator-specific loopback-to-10.0.2.2 invitation address hint; it does not
+prove physical Wi-Fi topology, a real camera QR scan or physical-device discovery.
+Emulator test state was reset only in the newly created disposable emulator-5584;
+no owner/physical app data was modified. Tests contain no production functionality.
+
+Final build: compileDebugKotlin, lintDebug, assembleDebug and assembleDebugAndroidTest
+passed, including current ARM64 release Rust library and newly generated UniFFI bindings.
+testDebugUnitTest was also invoked: NO-SOURCE, not an executed unit suite. Lint reports
+**0 errors, 8 warnings**: arm64-only ChromeOS ABI advisory and seven KTX style suggestions.
+No dependency versions, lint severities or assertions were weakened to obtain success.
+Core support tests passed outside the sandbox's synthetic ownership view, Android ARM64
+Clippy passed with warnings denied, and Rust formatting/git diff whitespace checks passed.
+SDK XML-version warning is advisory with the recovered command-line tools; no toolchain
+upgrade was needed. AGP 8.13 requires JDK 17 minimum; the documented cached JDK 21 works
+with pinned Gradle 8.14.8, while system JDK 27 was not used. References:
+[AGP compatibility](https://developer.android.com/build/releases/agp-8-13-0-release-notes),
+[Gradle compatibility](https://docs.gradle.org/current/userguide/compatibility.html).
+
+Reproducible commands from the repository root (host execution needed for Gradle locks):
+
+```bash
+android_tooling="$PWD/apps/android/build/tooling"
+export JAVA_HOME="$android_tooling/zulu21.54.201-ca-jdk21.0.13.1-linux_x64"
+export ANDROID_HOME="$android_tooling/sdk"
+export GRADLE_USER_HOME="$android_tooling/gradle"
+export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$PATH"
+apps/android/gradlew -p apps/android --offline --no-daemon \
+  :app:compileDebugKotlin :app:testDebugUnitTest :app:lintDebug \
+  :app:assembleDebug :app:assembleDebugAndroidTest
+"$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs \
+  apps/android/app/build/outputs/apk/debug/app-debug.apk
+"$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 \
+  apps/android/app/build/outputs/apk/debug/app-debug.apk
+# Only against a disposable, empty emulator profile; never the owner's phone profile:
+PYTHONDONTWRITEBYTECODE=1 python3 apps/android/tests/lan_emulator.py emulator-5584
+```
+
+Tooling requirements are unchanged: SDK 36/build-tools 36.0.0/NDK 28.2.13676358,
+AGP 8.13.2/Kotlin 2.3.10/Gradle 8.14.8, Rust 1.99.1 with aarch64-linux-android,
+UniFFI 0.32.2. Cached versions were reused; no SDK installation, dependency modernization
+or system-JDK change occurred. The cached Gradle distribution was already complete.
+Successful download probes under /tmp verified the pinned Gradle and command-line-tool
+archive hashes; these extra archives/JDK were not installed or substituted for the cache.
+
+Signing recovery: original key found at
+apps/android/build/tooling/android-home/debug.keystore; certificate matches the historical
+APK. Copied its exact bytes with exclusive creation to the absent
+/home/ariel/.android/debug.keystore, mode 0600. No existing key was overwritten and no
+new signing identity generated. Default signing (no override) succeeded even with a
+different ANDROID_USER_HOME. Existing lyteboardDebugKeystore override is unchanged.
+Current APK signature SHA-256:
+`3b60e98b120d8a2934fe1352b3c9305296593f98e0db80f10805d5a4e5cfc42e`.
+APK: apps/android/app/build/outputs/apk/debug/app-debug.apk
+SHA-256: `3e6ab22b113838df32466a4c6c40375363f0e18c9bff6699ddc71764db884933`.
+The instrumentation APK is separate under outputs/apk/androidTest/debug. Native ARM64
+libraries and 16-KiB ZIP alignment were verified. This is a debug build, not LAN-13
+release signing/distribution. Back up the recovered key privately outside build folders.
+
+#### Physical Samsung acceptance — owner interaction still required
+
+No authorized physical device was connected. ADB enumerated only the disposable emulator;
+no APK was installed on, uninstalled from, or used to clear a physical application.
+The currently installed Samsung certificate therefore has NOT been compared.
+
+1. Connect/unlock the Samsung and approve its USB debugging prompt; confirm its specific
+   serial in `adb devices -l`. Obtain the installed base APK using `adb -s SERIAL shell
+   pm path app.lyteboard.android`, pull only that APK and compare its signing certificate.
+   Use `adb -s SERIAL install -r app-debug.apk` only after the certificates match; never
+   uninstall or clear data to work around a mismatch.
+2. Launch the upgrade and inspect retained trusted devices/settings. Use a disposable
+   Linux peer profile for new pairing/revocation tests. Verify automatic same-LAN setup,
+   camera QR scanning and both displayed verification codes with explicit approvals.
+3. Share synthetic Unicode text and PNG/JPEG/WebP both ways; compare saved image bytes.
+   Exercise foreground clipboard and another app's Android Share sheet.
+4. With history disabled, queue manual text/image while the recipient is stopped;
+   restart the sender, reopen the recipient and verify one delivery. Test Cancel and
+   online-only/sensitive exclusion with synthetic marked content. Do not promise Android
+   background receipt or replay uncertain deliveries.
+5. Accept/deny notification permission deliberately; verify content-free notifications
+   and Copy targeting the first of two incoming items. Test stale actions after process
+   exit and understand the unavailable-item message. These native actions remain physical
+   acceptance work beyond emulator foreground Copy checks.
+6. Revoke/forget/re-pair only the disposable test peer; preserve existing pairings. Inspect
+   optional history without clearing the owner's retained entries. Verify update-check
+   consent and diagnostic preference retention, view/clear diagnostic logs, and that
+   disabled checks leave sharing usable offline. A manual internet check is optional.
+
+Real Samsung lifecycle/camera/notification-action/Keystore behavior and live update
+network/UI acceptance remain pending. Emulator results are not physical acceptance.
+No new functionality, protocol change, redesign, commit or push was performed.

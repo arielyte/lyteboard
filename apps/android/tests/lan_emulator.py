@@ -38,6 +38,7 @@ class Android:
         self.process = None
         for apk in (package, instrumentation):
             self.run("install", "--abi", "arm64-v8a", "-r", str(apk))
+        self.run("shell", "pm", "grant", APP, "android.permission.POST_NOTIFICATIONS")
         self.run("shell", "am", "force-stop", APP)
 
     def run(self, *arguments, input_text=None, check=True):
@@ -192,12 +193,15 @@ def main():
         alpha, beta = (Device(root, name, keyring) for name in ("Alpha", "Beta"))
         for linux in (alpha, beta):
             linux.env["LYTEBOARD_DISCOVERY"] = "off"
+            linux.env["LYTEBOARD_LISTEN_ADDR"] = "127.0.0.1:0"
             cleanup.callback(linux.stop)
             linux.start()
         assert android.command("platform")
+        assert android.command("support")
         discovered = android.command("discovery")
         print("Android NSD local advertisement resolved." if discovered else
               "Android NSD local advertisement was not resolved on this emulator.", flush=True)
+        beta.env["LYTEBOARD_LISTEN_ADDR"] = beta.listener("status")
         alpha_id, beta_id = (android.pair(device) for device in (alpha, beta))
         assert alpha_id != beta_id
         alpha_clipboard, beta_clipboard = (SimulatedSelection(root, device) for device in (alpha, beta))
@@ -235,6 +239,24 @@ def main():
         assert len(restored["devices"]) == 2
         assert android.connected("Alpha") == alpha_id
         assert android.connected("Beta") == beta_id
+
+        beta.stop()
+        wait(lambda: next(peer for peer in android.command("state")["devices"] if peer["id"] == beta_id)["connection"] == "OFFLINE")
+        android.command("manual", expect_error=True, id=beta_id, text="Sensitive online-only", onlineOnly=True)
+        receipt = android.command("manual", id=beta_id, text="Synthetic Android offline persistence")
+        cancelled = android.command("manual", id=beta_id, text="Synthetic cancelled queue")
+        android.command("cancel_outgoing", id=cancelled)
+        android.stop()
+        android.start()
+        rows = android.command("outgoing")
+        assert {row["id"]: row["state"] for row in rows}[receipt] == "Queued"
+        assert {row["id"]: row["state"] for row in rows}[cancelled] == "Cancelled"
+        beta.start()
+        android.connected("Beta")
+        wait(lambda: any(row["id"] == receipt and row["state"] == "Delivered" for row in android.command("outgoing")))
+        assert beta.cli("received").count("Synthetic Android offline persistence") == 1
+        assert "Synthetic cancelled queue" not in beta.cli("received")
+        print("Android offline queue persisted, cancelled safely, and delivered once after reconnect.", flush=True)
 
         alpha.stop()
         alpha.env["LYTEBOARD_LISTEN_ADDR"] = "127.0.0.1:0"

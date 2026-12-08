@@ -86,6 +86,25 @@ class LanVerification : Instrumentation() {
                     .put("send", state.sendStatus).put("digest", state.latest?.sha256)
                     .put("sequence", state.latest?.sequence?.toString())
             }
+            "manual" -> mobile.sendManual(command.getString("id"), Kind.TEXT,
+                command.getString("text").toByteArray(), command.optBoolean("onlineOnly")) ?: "online"
+            "outgoing" -> JSONArray().apply { mobile.snapshot().outgoing.forEach { row ->
+                put(JSONObject().put("id", row.id).put("state", row.state))
+            } }
+            "cancel_outgoing" -> mobile.cancelOutgoing(command.getString("id"))
+            "support" -> {
+                val path = File(targetContext.noBackupFilesDir, "support").absolutePath
+                app.lyteboard.core.saveSupport(path, false, true)
+                check(app.lyteboard.core.supportSettings(path).diagnostics)
+                check(!app.lyteboard.core.supportSettings(path).updates)
+                check(!app.lyteboard.core.claimUpdate(path, false, (System.currentTimeMillis()/1000).toULong()))
+                app.lyteboard.core.diagnosticEvent(path, (System.currentTimeMillis()/1000).toULong(), 0u)
+                check(app.lyteboard.core.diagnosticLogs(path).contains("ApplicationOpened"))
+                app.lyteboard.core.clearDiagnostics(path)
+                check(app.lyteboard.core.diagnosticLogs(path) == "[]")
+                app.lyteboard.core.saveSupport(path, false, false)
+                true
+            }
             "invite" -> mobile.importInvitation(command.getString("value"))
             "approve" -> mobile.confirmPairing(command.getString("value"))
             "send" -> mobile.send(command.getString("id"), Kind.valueOf(command.getString("kind")),

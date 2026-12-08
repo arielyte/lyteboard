@@ -1,5 +1,7 @@
 //! Opt-in maintenance metadata and bounded diagnostics; never accepts payload/error strings.
-use crate::peer::storage::{lock_named, open_private_dir, read_private_json, write_private_json};
+#[cfg(target_os = "linux")]
+use crate::peer::storage::open_private_dir;
+use crate::peer::storage::{lock_named, read_private_json, write_private_json};
 use serde::{Deserialize, Serialize};
 use std::{fs::File, path::Path};
 
@@ -18,7 +20,18 @@ pub struct Store {
 }
 impl Store {
     pub fn open(path: &Path) -> Result<Self, String> {
+        #[cfg(target_os = "linux")]
         let dir = open_private_dir(path).map_err(|_| "Support storage unavailable.")?;
+        #[cfg(target_os = "android")]
+        let dir = {
+            if path.file_name().and_then(|v| v.to_str()) != Some("support") {
+                return Err("Invalid support path.".into());
+            }
+            crate::peer::storage::open_android_support(
+                path.parent().ok_or("Invalid support path.")?,
+            )
+            .map_err(|_| "Support storage unavailable.")?
+        };
         let lock = lock_named(&dir, "support.lock").map_err(|_| "Support settings are busy.")?;
         let store = Self { dir, _lock: lock };
         let _ = store.prune(); // A damaged log must not prevent settings access or Clear.

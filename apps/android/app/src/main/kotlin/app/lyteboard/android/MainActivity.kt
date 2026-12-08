@@ -110,7 +110,7 @@ internal class PeerModel(application: Application) : AndroidViewModel(applicatio
     var notificationPreviews by mutableStateOf(settings.getBoolean("notificationPreviews", false))
         private set
 
-    fun setNotificationPreviews(enabled: Boolean) {
+    fun updateNotificationPreviews(enabled: Boolean) {
         settings.edit().putBoolean("notificationPreviews", enabled).apply()
         notificationPreviews = enabled
     }

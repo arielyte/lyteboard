@@ -452,3 +452,29 @@ impl TrustFile {
         Ok(dir)
     }
 }
+
+/// Context.getNoBackupFilesDir is the Android application boundary, as for peer storage.
+#[cfg(target_os = "android")]
+pub(crate) fn open_android_support(directory: &Path) -> Result<File, StorageError> {
+    if !directory.is_absolute()
+        || directory
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+    {
+        return Err(StorageError::UnsafePath);
+    }
+    let parent = File::open(directory)?;
+    match mkdirat(&parent, "support", Mode::RWXU) {
+        Ok(()) => parent.sync_all()?,
+        Err(Errno::EXIST) => (),
+        Err(error) => return Err(error.into()),
+    }
+    let dir = File::from(openat(
+        &parent,
+        "support",
+        READ_FLAGS | OFlags::DIRECTORY,
+        Mode::empty(),
+    )?);
+    check_private_dir(&dir)?;
+    Ok(dir)
+}

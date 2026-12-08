@@ -160,7 +160,7 @@ dependency) with personal curl configuration disabled and a 12-second outer time
 Android uses native HTTPS timeouts and a read deadline. Failures, missing releases,
 rate limits and malformed data report concise guidance without affecting sharing.
 Linux offers native/in-app availability feedback; Android currently uses in-app feedback.
-Android Kotlin/APK/device verification remains outstanding despite Rust bridge checks.
+Android Kotlin/UniFFI compilation and debug APK/lint verification passed in the build recovery checkpoint; physical-device update/UI acceptance remains outstanding.
 
 Optional detailed local diagnostics are also off by default. The implemented diagnostic
 store accepts fixed timestamped event categories only: application/daemon startup,
@@ -217,20 +217,24 @@ Obtain owner approval of the design direction before implementing that redesign.
 | Area | Recorded implementation/evidence | Remaining target or acceptance |
 | --- | --- | --- |
 | Pairing and trust | Encrypted LAN pairing, explicit code approvals, persistent revocation and LAN-8A confirmed tombstone recovery | Latest recovery dialogs and physical Android recovery acceptance remain pending |
-| Sharing | Linux manual text/image sharing, opt-in automatic sending/application; Android foreground sharing and Share integration | Latest Android Kotlin/generated bindings/APK generation remain blocked; historical device successes do not accept current changes |
-| Notifications | Content-free native Linux notifications/ID-bound Copy; Android native wiring and bounded volatile inbox | Previews deferred beyond v0.1.0; Android Kotlin/APK/device acceptance remains unverified |
+| Sharing | Linux manual text/image sharing, opt-in automatic sending/application; Android foreground sharing and Share integration | Current Kotlin/UniFFI/debug APK verification and emulator LAN/Share checks passed; physical-device acceptance remains pending |
+| Notifications | Content-free native Linux notifications/ID-bound Copy; Android native wiring and bounded volatile inbox | Previews deferred beyond v0.1.0; Android compiles/packages, but physical notification/Copy acceptance remains pending |
 | History | Opt-in persisted history, restore/resend, retention; unencrypted at rest | Explain its privacy limits. The encrypted outgoing queue is independent of history |
-| Offline delivery | LAN-9B encrypted 24-hour manual queue with cancellation, revocation handling and explicit uncertain receipts; live one-host Linux evidence | Desktop GUI and physical Android acceptance pending |
+| Offline delivery | LAN-9B encrypted 24-hour manual queue with cancellation, revocation handling and explicit uncertain receipts; live one-host Linux evidence | Android emulator queue persistence/cancellation/reconnect passed; desktop GUI and physical Android acceptance pending |
 | Desktop lifecycle | LAN-9C.2 Linux ownership-aware startup/close/Quit, synchronization-dependent background operation, tray Copy and opt-in login controls; native KWin/Plasma evidence | Real login/logout and physical-peer dispatch interruption acceptance remain open; Windows behavior retained |
 | Networking | LAN-9A Linux automatic physical/private LAN selection, scoped listener/discovery and advanced overrides; one-host live pairing/reconnect evidence | Ambiguous/unsupported topology needs explicit selection; physical phone/DHCP acceptance remains pending |
 | Reliability/bounds | LAN-8A live isolated KWin recovery/fresh-delivery checks; LAN-8B diagnostic bounds and receipt regressions | Remaining compositor/UI/device checks; LAN-11 measured reliability/performance acceptance |
-| Updates and detailed logs | LAN-9C.3 default-off update checks and bounded typed local diagnostics; deterministic Rust and Linux lifecycle evidence | Android Kotlin/APK/device and live internet/UI acceptance remain distinct from mocked tests |
-| Distribution | Local source-based Linux installer and historical debug APK builds exist | LAN-13 one Linux download and signed release APK on GitHub Releases; not yet delivered |
+| Updates and detailed logs | LAN-9C.3 default-off update checks and bounded typed local diagnostics; deterministic Rust and Linux lifecycle evidence | Kotlin/APK and emulator maintenance-store checks passed; physical Android and live internet/UI acceptance remain distinct |
+| Distribution | Local source-based Linux installer and current same-key debug Android APK exist | LAN-13 one Linux download and signed release APK on GitHub Releases; not yet delivered |
 | Windows | Foundation, clipboard and desktop code retained; cross-compilation evidence exists | Native acceptance/distribution deferred; CI #20 fixture correction still needs native CI confirmation |
 
-The Android Gradle/SDK limitations and Windows ACL-owner hypothesis remain unresolved
-as detailed in DEV_STATE. Do not mark compilation as device verification, a fixture
-correction as a native CI pass, or historical APK builds as generation of the latest APK.
+Android build recovery reused the complete historical workspace-local toolchain/cache
+and restored the original signing key without replacement. Current Kotlin compilation,
+UniFFI generation, debug APKs, lint (zero errors/eight warnings), and emulator LAN/queue/
+maintenance checks passed. Physical Samsung acceptance and its installed certificate
+comparison remain pending because no physical device was connected. The Windows
+ACL-owner hypothesis and native CI confirmation remain unresolved. Compilation and
+emulator results do not establish physical-device acceptance or release signing.
 
 ## Roadmap and release gates
 

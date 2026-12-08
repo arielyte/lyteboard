@@ -47,6 +47,6 @@ npm run tauri dev
 
 Start the daemon from the same graphical session, then run the desktop window through Tauri. To build the native binary with the frontend embedded, run `npm run tauri build -- --no-bundle -- --locked` from `apps/desktop`. Cargo emits the release binary in the workspace's `target/release/` directory.
 
-The Android app is implemented, but the latest Kotlin/generated-binding integration and APK generation remain unverified because the required local toolchain/cache is unavailable. Historical APK and device results are recorded in the development state. See [Platform constraints](docs/platforms.md) for the documented configuration, [Contributing](CONTRIBUTING.md) for checks, and [Architecture](docs/architecture.md) for process boundaries.
+The current Android app compiles, passes lint with advisory warnings, and produces a debug APK signed with the recovered original key. Emulator LAN, offline-queue and maintenance-storage checks passed; physical Android acceptance remains pending. Reproducible cached-toolchain commands and evidence are recorded in the development state. See [Platform constraints](docs/platforms.md) for the documented configuration, [Contributing](CONTRIBUTING.md) for checks, and [Architecture](docs/architecture.md) for process boundaries.
 
 [MIT License](LICENSE)

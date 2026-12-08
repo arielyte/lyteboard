@@ -156,3 +156,30 @@ PYTHONDONTWRITEBYTECODE=1 python3 apps/android/tests/lan_emulator.py emulator-55
 ```
 
 The test runner is in the separate instrumentation APK. It exchanges data with two real Linux daemons. Linux clipboard input and output use an isolated file-backed test adapter. The emulator reaches Linux host loopback at `10.0.2.2`, so the harness changes only the address hint in Linux-generated invitations.
+
+## Reuse this host's recovered build environment
+
+The December 8 recovery located a complete historical cache under the ignored
+`apps/android/build/tooling` directory. It is not shipped in a fresh checkout.
+On this host, reuse it before installing another SDK/JDK:
+
+```bash
+android_tooling="$PWD/apps/android/build/tooling"
+export JAVA_HOME="$android_tooling/zulu21.54.201-ca-jdk21.0.13.1-linux_x64"
+export ANDROID_HOME="$android_tooling/sdk"
+export GRADLE_USER_HOME="$android_tooling/gradle"
+export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$PATH"
+apps/android/gradlew -p apps/android --offline --no-daemon \
+  :app:compileDebugKotlin :app:testDebugUnitTest :app:lintDebug \
+  :app:assembleDebug :app:assembleDebugAndroidTest
+```
+
+The original debug signing certificate was recovered and copied unchanged to
+`~/.android/debug.keystore` (0600). Its SHA-256 is
+`3b60e98b120d8a2934fe1352b3c9305296593f98e0db80f10805d5a4e5cfc42e`.
+The fallback source remains `apps/android/build/tooling/android-home/debug.keystore`;
+use the existing `-PlyteboardDebugKeystore=/absolute/path` override when appropriate.
+Keep a private backup outside generated build directories; never add keystores to Git.
+Before upgrading a physical installation, compare its certificate as well. Do not
+uninstall it to work around a mismatch. The emulator harness assumes a disposable
+profile and must not be used against the owner's retained application data.
