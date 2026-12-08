@@ -17,6 +17,7 @@ pub const MAX_HISTORY_PREVIEW_BYTES: usize = 128 * 1024;
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     Status,
+    ListenAutomatic,
     Listen {
         address: SocketAddr,
     },
@@ -99,6 +100,10 @@ pub enum Reply {
         listener: SocketAddr,
         sessions: usize,
         discovery: DiscoveryState,
+        #[serde(default)]
+        automatic: bool,
+        #[serde(default, serialize_with = "serialize_diagnostic")]
+        problem: Option<String>,
     },
     Discovered {
         entries: Vec<Discovered>,

@@ -9,7 +9,7 @@ implementation, verification evidence, limitations and historical checkpoints.
 Where historical behavior differs from this specification, the difference is work
 to be delivered through the roadmap, not permission to describe it as complete.
 
-The baseline below reflects the recorded LAN-8A/LAN-8B work. Test results apply to
+The baseline below reflects the recorded LAN-8A/LAN-8B work and LAN-9A networking. Test results apply to
 the versions and environments recorded in DEV_STATE; compilation, CI, simulated
 checks, live compositor tests and physical-device acceptance are distinct evidence.
 
@@ -154,6 +154,10 @@ visual identity with platform-native layouts.
 These are design requirements, not a description of the current interface. **The final
 visual design requires explicit owner approval during LAN-12.** Do not treat this
 specification as approval of a particular mockup or redesign existing screens early.
+During LAN-12, relevant installed UI/UX design skills, including frontend-design,
+ui-ux-pro-max and impeccable where available, are permitted. Inspect the actual local
+Konsole theme then and follow the owner's Konsole-inspired monochrome glass direction.
+Obtain owner approval of the design direction before implementing that redesign.
 
 ## Implementation baseline and acceptance gaps
 
@@ -165,7 +169,7 @@ specification as approval of a particular mockup or redesign existing screens ea
 | History | Opt-in persisted history, restore/resend, retention; unencrypted at rest | Explain its privacy limits; encrypted outgoing queue is separate planned work |
 | Offline delivery | No persistent 24-hour manual outgoing queue; current failed/unconfirmed sends are not automatically replayed | LAN-9B encrypted queue, capacity, expiration, cancellation, trust invalidation and uncertainty handling |
 | Desktop lifecycle | Daemon currently survives GUI close; tray and opt-in login controls exist | LAN-9C revised close rule and lifecycle acceptance, including a real login cycle |
-| Networking | mDNS hints, reconnection and manual listener/address controls exist; listener defaults to loopback | LAN-9A safe automatic LAN configuration and guided troubleshooting |
+| Networking | LAN-9A Linux automatic physical/private LAN selection, scoped listener/discovery and advanced overrides; one-host live pairing/reconnect evidence | Ambiguous/unsupported topology needs explicit selection; physical phone/DHCP acceptance remains pending |
 | Reliability/bounds | LAN-8A live isolated KWin recovery/fresh-delivery checks; LAN-8B diagnostic bounds and receipt regressions | Remaining compositor/UI/device checks; LAN-11 measured reliability/performance acceptance |
 | Updates and detailed logs | No completed requirement acceptance recorded | LAN-9C optional GitHub notifications and sensitive-content-free detailed local diagnostics |
 | Distribution | Local source-based Linux installer and historical debug APK builds exist | LAN-13 one Linux download and signed release APK on GitHub Releases; not yet delivered |
@@ -181,7 +185,7 @@ correction as a native CI pass, or historical APK builds as generation of the la
 | --- | --- |
 | LAN-8A | Existing reliability implementation and remaining acceptance checks; retain recorded live KWin evidence |
 | LAN-8B | IPC bounds and delivery receipt hardening; implemented with focused regression evidence, not blanket release acceptance |
-| LAN-9A | Planned: automatic networking |
+| LAN-9A | Implemented: automatic Linux networking with focused and one-host live evidence; remaining physical acceptance in DEV_STATE |
 | LAN-9B | Planned: encrypted persistent offline delivery |
 | LAN-9C | Planned: notifications, revised daemon lifecycle, optional update checking and optional local diagnostics |
 | LAN-10A | Planned: functional and code-quality audit against this specification |

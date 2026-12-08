@@ -595,6 +595,7 @@ export function App() {
       )}
       {modal?.kind === "pair" && (
         <PairDialog
+          key={network?.listener.address ?? "unavailable"}
           initialMode={modal.mode}
           loopback={network?.listener.loopback ?? false}
           paired={paired}

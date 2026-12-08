@@ -308,8 +308,9 @@ export function PairDialog({
               </p>
               {loopback && (
                 <p className="message">
-                  The listener is loopback-only. For another computer, set a LAN
-                  address in Settings first.
+                  No LAN endpoint is available yet. Connect to Wi-Fi or
+                  Ethernet, then retry. For multiple connections or a manual
+                  override, open Settings → Advanced networking.
                 </p>
               )}
               <div className="dialog-actions">

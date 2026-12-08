@@ -8,9 +8,7 @@ use std::{
 };
 
 use lyteboard_protocol::peer::{NoiseKey, validate_lan_address};
-use mdns_sd::{
-    IfKind, IfPredicate, Receiver, ResolvedService, ServiceDaemon, ServiceEvent, ServiceInfo,
-};
+use mdns_sd::{IfKind, Receiver, ResolvedService, ServiceDaemon, ServiceEvent, ServiceInfo};
 use tokio::time::timeout;
 
 const SERVICE: &str = "_lyteboard._tcp.local.";
@@ -29,23 +27,23 @@ impl Discovery {
         address: SocketAddr,
         networks: &LocalNetworks,
     ) -> Result<Self, mdns_sd::Error> {
-        let subnet = networks
+        if !networks
             .0
             .iter()
-            .find(|interface| interface.ip() == address.ip())
-            .cloned()
-            .ok_or_else(|| mdns_sd::Error::Msg("LAN listener interface is unavailable".into()))?;
+            .any(|interface| interface.ip() == address.ip())
+        {
+            return Err(mdns_sd::Error::Msg(
+                "LAN listener interface is unavailable".into(),
+            ));
+        }
         let mut info = advertisement(key, address)?;
         info.set_interfaces(vec![IfKind::Addr(address.ip())]);
         let fullname = info.get_fullname().to_owned();
         let daemon = ServiceDaemon::new()?;
         let setup = (|| {
             daemon.disable_interface(IfKind::All)?;
-            // Browse interfaces connected to this same subnet. Announce only on the
-            // listener's interface so other local networks see no advertisement.
-            daemon.enable_interface(IfKind::Predicate(IfPredicate::new(move |interface| {
-                !interface.is_loopback() && !interface.is_p2p && in_subnet(interface.ip(), &subnet)
-            })))?;
+            // Bind browsing and advertisements to the selected address only.
+            daemon.enable_interface(IfKind::Addr(address.ip()))?;
             let events = daemon.browse(SERVICE)?;
             daemon.register(info)?;
             Ok(events)
@@ -180,6 +178,10 @@ impl LocalNetworks {
                 .map(|interface| interface.addr)
                 .collect(),
         )
+    }
+
+    pub(super) fn restrict_to(&mut self, ip: IpAddr) {
+        self.0.retain(|interface| interface.ip() == ip);
     }
 
     pub(super) fn contains(&self, address: SocketAddr) -> bool {

@@ -119,62 +119,95 @@ export function Settings({
       {connection.state === "connected" && (
         <section className="setting-group">
           <h2>Local network</h2>
-          {error && (
+          <p>
+            {listener?.automatic
+              ? "Automatic LAN connection"
+              : "Manual network override"}
+          </p>
+          {listener?.problem && (
             <p className="message danger" role="alert">
-              {error}
+              {listener.problem}
             </p>
           )}
-          <form
-            className="field-row"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void save(
-                () => api.setListener(editing ?? listener?.address ?? ""),
-                "LAN listener updated.",
-              );
-            }}
-          >
-            <label>
-              Listener IP and port
-              <input
-                value={editing ?? listener?.address ?? ""}
-                placeholder="192.168.1.10:47851"
-                spellCheck={false}
-                onChange={(event) => setEditing(event.target.value)}
-              />
-            </label>
-            <button disabled={busy || !editing?.trim()}>Apply listener</button>
-          </form>
           <p className="muted">
-            For another computer, enter this device’s LAN IP and an available
-            port. This address is saved for the next daemon start.
+            Keep your phone and computer on the same Wi-Fi or LAN. If pairing
+            times out, check the firewall and guest-network device isolation. No
+            firewall rules are changed automatically.
           </p>
-          {listener && (
-            <div className="setting-line">
-              <div>
-                Discovery{" "}
-                <p className="muted">{discoveryLabels[listener.discovery]}</p>
-              </div>
-              <button
-                disabled={busy}
-                type="button"
-                onClick={() => {
-                  const enabled =
-                    listener.discovery !== "running" &&
-                    listener.discovery !== "loopback";
-                  void save(
-                    () => api.setDiscovery(enabled),
-                    enabled ? "Discovery enabled." : "Discovery disabled.",
-                  );
-                }}
-              >
-                {listener.discovery === "running" ||
-                listener.discovery === "loopback"
-                  ? "Turn off discovery"
-                  : "Turn on discovery"}
+          <details>
+            <summary>Advanced networking</summary>
+            <button
+              disabled={busy}
+              type="button"
+              onClick={() =>
+                void save(
+                  api.automaticNetwork,
+                  "Automatic networking restored.",
+                )
+              }
+            >
+              Use automatic networking
+            </button>
+            {error && (
+              <p className="message danger" role="alert">
+                {error}
+              </p>
+            )}
+            <form
+              className="field-row"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void save(
+                  () => api.setListener(editing ?? listener?.address ?? ""),
+                  "LAN listener updated.",
+                );
+              }}
+            >
+              <label>
+                Listener IP and port
+                <input
+                  value={editing ?? listener?.address ?? ""}
+                  placeholder="192.168.1.10:47851"
+                  spellCheck={false}
+                  onChange={(event) => setEditing(event.target.value)}
+                />
+              </label>
+              <button disabled={busy || !editing?.trim()}>
+                Apply listener
               </button>
-            </div>
-          )}
+            </form>
+            <p className="muted">
+              Override automatic selection only when needed. Use this device’s
+              LAN IP and an available port; never a wildcard. The override
+              persists until automatic networking is restored.
+            </p>
+            {listener && (
+              <div className="setting-line">
+                <div>
+                  Discovery{" "}
+                  <p className="muted">{discoveryLabels[listener.discovery]}</p>
+                </div>
+                <button
+                  disabled={busy}
+                  type="button"
+                  onClick={() => {
+                    const enabled =
+                      listener.discovery !== "running" &&
+                      listener.discovery !== "loopback";
+                    void save(
+                      () => api.setDiscovery(enabled),
+                      enabled ? "Discovery enabled." : "Discovery disabled.",
+                    );
+                  }}
+                >
+                  {listener.discovery === "running" ||
+                  listener.discovery === "loopback"
+                    ? "Turn off discovery"
+                    : "Turn on discovery"}
+                </button>
+              </div>
+            )}
+          </details>
         </section>
       )}
       <section className="setting-group">

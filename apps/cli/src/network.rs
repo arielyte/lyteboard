@@ -20,6 +20,8 @@ use crate::{Command, linux::CommandError};
 
 #[derive(Subcommand)]
 pub enum NetworkCommand {
+    /// Restore safe automatic LAN selection (Linux).
+    Automatic,
     /// Show the listener address and active peer sessions.
     Status,
     /// Set the listener IP and port for this daemon run.
@@ -96,6 +98,7 @@ pub async fn run(client: &Client, command: Command) -> Result<(), CommandError> 
     match command {
         Command::Network { command } => {
             let reply = match command {
+                NetworkCommand::Automatic => request(client, Request::ListenAutomatic).await?,
                 NetworkCommand::Status => request(client, Request::Status).await?,
                 NetworkCommand::Listen { address } => {
                     request(client, Request::Listen { address }).await?
@@ -115,6 +118,8 @@ pub async fn run(client: &Client, command: Command) -> Result<(), CommandError> 
                 listener,
                 sessions,
                 discovery,
+                problem,
+                ..
             } = reply
             else {
                 return Err(unexpected());
@@ -125,6 +130,9 @@ pub async fn run(client: &Client, command: Command) -> Result<(), CommandError> 
                 DiscoveryState::Running => "on",
                 DiscoveryState::Unavailable => "unavailable",
             };
+            if let Some(problem) = problem {
+                eprintln!("{problem}");
+            }
             println!("Listening on {listener} ({sessions} active sessions); discovery {discovery}");
         }
         Command::Pair { command } => match command {

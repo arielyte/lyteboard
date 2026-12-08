@@ -51,6 +51,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             devices_snapshot,
             discover_devices,
             set_listener,
+            automatic_network,
             set_discovery,
             rename_device,
             set_device_address,

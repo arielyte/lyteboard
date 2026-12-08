@@ -1,5 +1,7 @@
 //! The LAN worker owns peer state and runs away from the authenticated IPC runtime.
 
+#[cfg(target_os = "linux")]
+mod automatic;
 mod bulk;
 mod clipboard;
 mod discovery;
@@ -152,9 +154,15 @@ struct Worker {
     preferences: Preferences,
     send_error: Option<String>,
     apply_error: Option<String>,
+    automatic: bool,
+    #[cfg(target_os = "linux")]
+    auto_interface: Option<String>,
+    network_problem: Option<String>,
 }
 
 struct Activity {
+    network_epoch: Rc<()>,
+    handshake_slots: Arc<Semaphore>,
     pair: Option<PairJob>,
     pair_view: PairStatus,
     next_pair: u64,
@@ -230,7 +238,13 @@ impl Worker {
             preferences,
             send_error: None,
             apply_error: None,
+            automatic: false,
+            #[cfg(target_os = "linux")]
+            auto_interface: None,
+            network_problem: None,
             activity: Rc::new(RefCell::new(Activity {
+                network_epoch: Rc::new(()),
+                handshake_slots: Arc::new(Semaphore::new(8)),
                 pair: None,
                 pair_view: PairStatus::Idle,
                 next_pair: 0,
@@ -299,6 +313,8 @@ impl Worker {
                 _ = scheduler.tick(), if self.listener.is_some() => {
                     if Instant::now() >= refresh_networks {
                         self.activity.borrow_mut().networks = LocalNetworks::load();
+                        #[cfg(target_os = "linux")]
+                        if self.automatic && let Some(endpoint) = self.endpoint.clone() { let _ = self.refresh_automatic(&endpoint).await; }
                         refresh_networks = Instant::now() + Duration::from_secs(5);
                     }
                     if let Some(endpoint) = &self.endpoint {
@@ -325,6 +341,9 @@ impl Worker {
         {
             let mut activity = self.activity.borrow_mut();
             activity.networks = LocalNetworks::load();
+            if self.automatic {
+                activity.networks.restrict_to(address.ip());
+            }
             self.discovery =
                 Discovery::start(endpoint.noise_key(), address, &activity.networks).ok();
         }
@@ -360,6 +379,12 @@ impl Worker {
                         .ok()
                         .and_then(|values| values.listen)
                 });
+            #[cfg(target_os = "linux")]
+            if address.is_none() {
+                self.automatic = true;
+                self.refresh_automatic(&endpoint).await?;
+                return Ok(endpoint);
+            }
             self.bind(address, &endpoint).await?;
         }
         Ok(endpoint)
@@ -370,7 +395,6 @@ impl Worker {
         address: Option<SocketAddr>,
         endpoint: &Rc<Endpoint>,
     ) -> Result<(), String> {
-        let label = self.label.as_ref().map_err(Clone::clone)?;
         if let Some((current, _)) = &self.listener {
             if current.local_addr().ok() == address {
                 return Ok(());
@@ -383,7 +407,17 @@ impl Worker {
             lan::Error::Io(error) => format!("Could not bind the LAN listener: {error}"),
             error => error.to_string(),
         })?);
+        self.install_listener(listener, endpoint).await
+    }
+
+    async fn install_listener(
+        &mut self,
+        listener: Rc<Listener>,
+        endpoint: &Rc<Endpoint>,
+    ) -> Result<(), String> {
+        let label = self.label.as_ref().map_err(Clone::clone)?;
         endpoint.cancel_invite().map_err(peer_error)?;
+        self.activity.borrow_mut().network_epoch = Rc::new(());
         let task = spawn_local(accept_connections(
             Rc::clone(&listener),
             Rc::clone(endpoint),
@@ -394,6 +428,77 @@ impl Worker {
             old.abort();
         }
         self.update_discovery(endpoint).await;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn refresh_automatic(&mut self, endpoint: &Rc<Endpoint>) -> Result<(), String> {
+        self.refresh_automatic_from(endpoint, &automatic::load())
+            .await
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn refresh_automatic_from(
+        &mut self,
+        endpoint: &Rc<Endpoint>,
+        candidates: &[automatic::Candidate],
+    ) -> Result<(), String> {
+        let selected = automatic::select(candidates);
+        let ip = selected.unwrap_or_else(|_| "127.0.0.1".parse().expect("loopback"));
+        self.network_problem = selected.err().map(str::to_owned);
+        let interface = if selected.is_ok() {
+            candidates
+                .iter()
+                .find(|c| c.ip == ip && c.physical)
+                .map(|c| c.name.clone())
+        } else {
+            None
+        };
+        if self
+            .listener
+            .as_ref()
+            .and_then(|(listener, _)| listener.local_addr().ok())
+            .is_some_and(|address| address.ip() == ip)
+            && self.auto_interface == interface
+        {
+            self.activity.borrow_mut().networks.restrict_to(ip);
+            if self.discovery_enabled && !ip.is_loopback() && self.discovery.is_none() {
+                self.update_discovery(endpoint).await;
+            }
+            return Ok(());
+        }
+        self.auto_interface = interface;
+        // Cancel stale invitations and explicitly fail in-flight receipts before moving networks.
+        endpoint.cancel_invite().map_err(peer_error)?;
+        {
+            let mut state = self.activity.borrow_mut();
+            if state.pair.take().is_some() {
+                state.pair_view = PairStatus::Failed(
+                    "Network changed. Create or scan a fresh invitation.".into(),
+                );
+            }
+            state.sessions.network_changed();
+        }
+        self.stop_discovery().await;
+        if let Some((_, task)) = self.listener.take() {
+            task.abort();
+        }
+        let bound = if ip.is_loopback() {
+            Listener::bind(None).await
+        } else {
+            automatic::bind(ip).await
+        };
+        let listener = match bound {
+            Ok(listener) => listener,
+            Err(_) => {
+                self.network_problem = Some("Could not open the selected LAN address. Check the connection, then retry automatic networking or choose an address in Advanced networking.".into());
+                Listener::bind(None).await.map_err(lan_error)?
+            }
+        };
+        self.install_listener(Rc::new(listener), endpoint).await?;
+        let ip = self.listener().local_addr().map_err(lan_error)?.ip();
+        self.activity.borrow_mut().networks = LocalNetworks::load();
+        self.activity.borrow_mut().networks.restrict_to(ip);
         Ok(())
     }
 
@@ -597,9 +702,26 @@ impl Worker {
     }
 
     async fn command(&mut self, command: Command) -> Result<Reply, String> {
+        if matches!(command, Command::ListenAutomatic) {
+            #[cfg(target_os = "linux")]
+            {
+                if env::var_os("LYTEBOARD_LISTEN_ADDR").is_some() {
+                    return Err("LYTEBOARD_LISTEN_ADDR overrides automatic networking. Remove that override and restart the daemon.".into());
+                }
+                let endpoint = self.ensure_endpoint()?;
+                self.preferences.update(|values| values.listen = None)?;
+                self.automatic = true;
+                self.refresh_automatic(&endpoint).await?;
+                return self.status();
+            }
+            #[cfg(not(target_os = "linux"))]
+            return Err("Automatic interface selection is currently supported on Linux.".into());
+        }
         if let Command::Listen { address } = command {
             let endpoint = self.ensure_endpoint()?;
             self.bind(Some(address), &endpoint).await?;
+            self.automatic = false;
+            self.network_problem = None;
             self.preferences
                 .update(|values| values.listen = Some(address))?;
             return self.status();
@@ -629,6 +751,7 @@ impl Worker {
         let endpoint = self.ensure_ready().await?;
         match command {
             Command::Listen { .. }
+            | Command::ListenAutomatic
             | Command::LatestReceived
             | Command::ClipboardPreferences
             | Command::SetClipboardPaused { .. }
@@ -669,6 +792,11 @@ impl Worker {
                 Ok(Reply::Ok)
             }
             Command::Invite => {
+                if self.automatic
+                    && let Some(problem) = &self.network_problem
+                {
+                    return Err(problem.clone());
+                }
                 if self.activity.borrow().pair.is_some() {
                     return Err("A pairing is already in progress.".into());
                 }
@@ -845,6 +973,8 @@ impl Worker {
             listener,
             sessions: self.activity.borrow().sessions.connected(),
             discovery,
+            automatic: self.automatic,
+            problem: self.network_problem.clone(),
         })
     }
 }
@@ -896,7 +1026,7 @@ async fn accept_connections(
     label: Rc<str>,
     activity: Shared,
 ) {
-    let slots = Arc::new(Semaphore::new(8));
+    let slots = activity.borrow().handshake_slots.clone();
     loop {
         let Ok(slot) = Arc::clone(&slots).acquire_owned().await else {
             return;
@@ -910,9 +1040,13 @@ async fn accept_connections(
             Rc::clone(&label),
             Rc::clone(&activity),
         );
+        let epoch = activity.borrow().network_epoch.clone();
         spawn_local(async move {
             let incoming = socket.authenticate(&endpoint, &label).await;
             drop(slot);
+            if !Rc::ptr_eq(&epoch, &activity.borrow().network_epoch) {
+                return;
+            }
             match incoming {
                 Ok(Incoming::Pairing(pending)) => {
                     let job = activity.borrow_mut().begin_pair();

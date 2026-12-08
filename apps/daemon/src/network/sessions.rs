@@ -130,6 +130,17 @@ impl Retry {
 }
 
 impl Sessions {
+    #[cfg(target_os = "linux")]
+    pub(super) fn network_changed(&mut self) {
+        for (_, channel) in std::mem::take(&mut self.channels) {
+            self.finish_pending(
+                channel.id,
+                "Local network changed before delivery was confirmed.",
+            );
+        }
+        self.retry.clear();
+    }
+
     pub(super) fn connected(&self) -> usize {
         self.channels
             .values()
@@ -666,6 +677,32 @@ fn failure_message(code: PeerFailure) -> &'static str {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn network_transition_fails_pending_without_replay() {
+        let mut sessions = Sessions::default();
+        let peer = [2; 32];
+        let mut mailbox = sessions.register((peer, true));
+        sessions.mark_ready((peer, true), [1; 32]);
+        let payload = Arc::new(Payload::text("old network".into()).unwrap());
+        let id = sessions
+            .enqueue(peer, Content::Text(payload), None)
+            .unwrap();
+        sessions.network_changed();
+        assert_eq!(sessions.state(peer), ConnectionState::Offline);
+        assert!(
+            matches!(sessions.delivery(id).unwrap(),Delivery::Failed(reason) if reason.contains("network changed"))
+        );
+        assert_eq!(
+            mailbox.canceled.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        );
+        let mut replacement = sessions.register((peer, true));
+        assert!(matches!(
+            replacement.jobs.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+    }
     #[test]
     fn convergence_fails_queued_and_inflight_receipts_without_late_ack_or_replay() {
         for (local, peer) in [([1; 32], [2; 32]), ([2; 32], [1; 32])] {

@@ -69,6 +69,8 @@ pub(crate) struct ListenerView {
     address: String,
     discovery: DiscoveryState,
     loopback: bool,
+    automatic: bool,
+    problem: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -89,6 +91,8 @@ fn listener(reply: Reply) -> Result<ListenerView> {
     let Reply::Status {
         listener,
         discovery,
+        automatic,
+        problem,
         ..
     } = reply
     else {
@@ -98,6 +102,8 @@ fn listener(reply: Reply) -> Result<ListenerView> {
         address: listener.to_string(),
         discovery,
         loopback: listener.ip().is_loopback(),
+        automatic,
+        problem,
     })
 }
 
@@ -659,7 +665,9 @@ fn connection_error(error: String) -> String {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        error
+        format!(
+            "{error} Keep both devices on the same Wi-Fi/LAN. Check firewall permission for the displayed listener port and guest-network/client isolation, then create a fresh invitation. Lyteboard does not change firewall rules."
+        )
     }
 }
 
@@ -700,4 +708,12 @@ pub(crate) async fn forget_revoked(id: String, confirmed: bool) -> Result<()> {
         confirmed,
     })
     .await
+}
+
+#[tauri::command]
+pub(crate) async fn automatic_network() -> Result<()> {
+    match request(&client()?, Command::ListenAutomatic).await? {
+        Reply::Status { .. } => Ok(()),
+        _ => Err(unexpected()),
+    }
 }

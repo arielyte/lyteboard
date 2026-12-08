@@ -11,6 +11,8 @@ export type Listener = {
   address: string;
   discovery: DiscoveryState;
   loopback: boolean;
+  automatic: boolean;
+  problem: string | null;
 };
 export type Device = {
   id: string;
@@ -83,6 +85,7 @@ export const discoveryLabels: Record<DiscoveryState, string> = {
 };
 
 export const api = {
+  automaticNetwork: () => invoke<void>("automatic_network"),
   revoked: () => invoke<Device[]>("revoked_devices"),
   forgetRevoked: (id: string) =>
     invoke<void>("forget_revoked", { id, confirmed: true }),

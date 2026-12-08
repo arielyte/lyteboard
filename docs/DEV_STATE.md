@@ -22,7 +22,7 @@ and signing requirements.
 | --- | --- | --- |
 | LAN-8A | Reliability implementation and remaining acceptance checks | Implemented; isolated live KWin recovery passed; latest Android/UI/device checks remain open |
 | LAN-8B | IPC bounds and delivery receipt hardening | Implemented with focused tests; see evidence below |
-| LAN-9A | Automatic networking | Planned |
+| LAN-9A | Automatic networking | Implemented with focused and one-host Linux evidence; physical acceptance pending |
 | LAN-9B | Persistent offline delivery | Planned; encrypted queue, bounded capacity, 24-hour expiration, cancellation and revocation invalidation |
 | LAN-9C | Notifications, daemon lifecycle and optional update checking | Planned; also optional detailed local diagnostics |
 | LAN-10A | Functional and code-quality audit | Planned |
@@ -1246,3 +1246,106 @@ cargo test --locked -p lyteboard-daemon --bin lyteboardd network::sessions::
 cargo test --locked -p lyteboard-daemon --bin lyteboardd response_bounds
 cargo test --locked -p lyteboard-daemon --bin lyteboardd network::sync::
 ```
+
+
+## LAN-9A — automatic Linux LAN networking
+
+PRODUCT_SPEC.md remains authoritative. New Linux profiles without an environment or
+saved listener override automatically select one active physical LAN interface.
+Selection requires a Linux sysfs device-backed interface, excludes point-to-point and
+known loopback/container/bridge/VMware/VPN/mobile-interface names, and accepts only
+RFC1918 IPv4 or IPv6 ULA addresses. IPv4 is preferred within an interface. Multiple
+eligible physical interfaces or multiple preferred-family addresses on one interface
+are deliberately ambiguous: the daemon remains loopback-only and explains how to
+choose an explicit address under Settings → Advanced networking. There is no guessed
+route preference or wildcard binding. Unknown virtual NICs with no sysfs device are
+excluded even when named like Ethernet. Guest VM NIC classification, unusual physical
+interface names, public-address-only LANs and scoped link-local IPv6 need manual
+configuration or further platform acceptance; name/metadata filtering is not a universal
+VPN detector, and Lyteboard does not alter OS routing.
+
+The listener prefers TCP port 47851 on the selected address, falling back to an OS
+assigned port on that same address only if the preferred port is occupied. Other bind
+failures fall back to loopback with a user-facing problem. Pairing invitation data uses
+the bound endpoint; automatic mode refuses to issue a loopback QR when no suitable LAN
+is available. Existing explicit code verification/approvals, credential persistence,
+revocation, payload/resource limits and clipboard privacy defaults remain unchanged.
+
+Topology is rechecked on the existing scheduler every five seconds. Address/interface
+changes cancel old invitations/pairing, close the old listener and explicitly fail
+unconfirmed deliveries. New hints/advertisements are scoped to the selected address;
+automatic outgoing candidate validation is restricted to its subnet. The existing
+mDNS hint cache and bounded trusted-pin reconnect scheduler are reused, with no new
+network daemon or probing mechanism. Previously accepted handshakes cannot join the
+new listener generation, and the eight-handshake admission pool is shared across
+listener replacement. No pending payload is replayed on a new network.
+
+A Wi-Fi interruption shorter than the refresh interval, including a same-IP network
+switch, can instead be detected by existing Linux TCP keepalive/transfer deadlines;
+there is no SSID watcher or claim of instantaneous detection. Physical DHCP renewal,
+Wi-Fi handoff and prolonged interruption remain manual acceptance items.
+
+Manual saved listeners and LYTEBOARD_LISTEN_ADDR retain precedence. Settings hides
+listener/discovery editing in Advanced networking and offers Use automatic networking.
+CLI `lyteboard network automatic` clears the saved listener override; an environment
+override must be removed before restarting instead. User-disabled discovery stays off.
+The GUI shows the selected mode/problem and same-LAN/firewall/guest-isolation guidance.
+Pairing/delivery errors retain troubleshooting guidance, and an endpoint change resets
+the open pairing dialog so it cannot keep displaying an old QR. No firewall rule is
+created or changed. The local IPC Status reply gains automatic/problem fields and a
+ListenAutomatic command; update daemon/CLI/GUI together. Problem diagnostics use the
+LAN-8B serialized bound. Windows retains its previous listener behavior; automatic
+selection is Linux-only and Windows compilation compatibility is maintained.
+
+### Verification
+
+Passed fourteen focused daemon networking regressions, including physical/loopback/
+virtual selection fixtures, multi-interface and multi-address ambiguity, recomputed
+DHCP/loss decisions, worker containment for unsuitable topology, preferred-port
+collision/fallback, stable port availability, wildcard bind rejection, QR endpoint
+matching, network-transition receipt failures/no replay, discovery validation and
+LAN-8A/LAN-8B synchronization/convergence coverage. Socket cases needed normal host
+access rather than the sandbox's EPERM. Topology fixtures simulate interfaces; they
+do not change the host's real addresses or disconnect its Wi-Fi.
+
+The new `automatic_network_cli.py` harness passed with two disposable profiles and an
+isolated keyring on the host's real physical Wi-Fi interface. Both selected its LAN
+address, the second handled the occupied preferred port without switching interfaces,
+QR invitations paired with matching approvals, text delivery succeeded, and mDNS
+trusted reconnection/delivery passed after daemon restart. Manual loopback override
+and return to automatic mode passed. This is on-host live TCP/multicast verification,
+not physical Android interoperability. The test creates only disposable network
+profiles; it never uses the user's clipboard or changes firewall settings.
+
+```sh
+cargo build --locked -p lyteboard-daemon -p lyteboard-cli
+cargo test --locked -p lyteboard-daemon --bin lyteboardd network::
+PYTHONDONTWRITEBYTECODE=1 python3 apps/daemon/tests/automatic_network_cli.py
+```
+
+Linux all-target Clippy, Windows GNU all-target Clippy, Android ARM64 Rust checks,
+frontend typecheck/lint/format and production build, sixteen protocol unit/wire
+regressions and the two LAN-8B response-boundary tests passed. No Windows native
+runtime or CI rerun is claimed. Existing Windows CI fixture-confirmation and Android
+Kotlin/APK-generation limitations remain open. Graphical frontend interaction and
+physical phone pairing with automatic setup have not been accepted by these checks.
+
+Manual follow-up: start with a fresh profile on one Wi-Fi connection, open pairing,
+scan on Android, compare and approve both codes, and share text/images. Verify that
+additional virtual interfaces do not change the listener. With two physical LANs,
+verify loopback containment and the explanation before choosing an explicit address.
+During a controlled DHCP/Wi-Fi change, check `lyteboard network status` after five
+seconds, confirm old QR rejection and explicit failed receipt states, then generate a
+fresh QR and test trusted discovery/reconnection. Test a blocked listener port, guest
+Wi-Fi isolation, no usable interface, discovery disabled and a saved/environment
+override. Do not disable the host firewall or broaden its rules automatically.
+
+### LAN-12 design instruction (future phase only)
+
+Relevant installed UI/UX design skills, including frontend-design, ui-ux-pro-max and
+impeccable where available, are permitted during LAN-12. Inspect the actual local
+Konsole theme in that phase. Follow PRODUCT_SPEC.md and the owner's Konsole-inspired
+monochrome glass aesthetic, and obtain owner approval of the design direction before
+implementation. No visual redesign was performed in LAN-9A; advanced controls were
+only placed behind the existing Settings flow. Offline queues, new transfer features,
+performance rewrites and legacy cryptographic review remain outside this phase.
