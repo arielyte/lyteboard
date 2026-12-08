@@ -110,6 +110,20 @@ impl Registry {
         self.commit(|records| records[index].1 = Status::Revoked)
     }
 
+    pub(super) fn revoked_devices(&self) -> Vec<TrustedDevice> {
+        self.records
+            .iter()
+            .filter(|(_, status)| *status == Status::Revoked)
+            .map(|(peer, _)| peer.clone())
+            .collect()
+    }
+    pub(super) fn forget_revoked(&mut self, route: &RouteId) -> Result<(), Error> {
+        let index = self.committed_index(route)?;
+        if self.records[index].1 != Status::Revoked {
+            return Err(Error::Untrusted);
+        }
+        self.forget(route)
+    }
     pub(super) fn forget(&mut self, route: &RouteId) -> Result<(), Error> {
         let index = self.committed_index(route)?;
         self.commit(|records| {

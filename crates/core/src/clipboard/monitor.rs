@@ -77,7 +77,9 @@ impl Monitor {
         let (init, ready) = oneshot::channel();
         let wayland_stop = Arc::new(Mutex::new(WaylandStop::default()));
         let stop = Arc::clone(&wayland_stop);
-        let claim = WATCHER.acquire().await.map_err(|_| unavailable(backend))?;
+        // Never queue replacement threads behind an initializer that has not exited.
+        // Its permit stays with it until the OS/library call actually returns.
+        let claim = WATCHER.try_acquire().map_err(|_| Error::Monitor("The previous watcher is still starting or stopping. Recovery is bounded; check the compositor connection and retry."))?;
         thread::Builder::new()
             .name("lyteboard-clipboard".into())
             .spawn(move || {
@@ -203,7 +205,19 @@ fn choose_offer(types: &[String]) -> Option<(Media, &str)> {
     None
 }
 
+fn recoverable_offer_error(error: &wl_clipboard_rs::paste::Error) -> bool {
+    matches!(
+        error,
+        wl_clipboard_rs::paste::Error::PipeCreation(_)
+            | wl_clipboard_rs::paste::Error::ClipboardEmpty
+            | wl_clipboard_rs::paste::Error::NoMimeType
+    )
+}
+
 fn watch_wayland(events: Updates, ready: oneshot::Sender<()>, stop: Arc<Mutex<WaylandStop>>) {
+    if stop.lock().expect("clipboard stop lock").stopped {
+        return;
+    }
     let Ok(mut watcher) = Watcher::new(ClipboardType::Regular, Seat::Unspecified) else {
         return;
     };
@@ -229,7 +243,14 @@ fn watch_wayland(events: Updates, ready: oneshot::Sender<()>, stop: Arc<Mutex<Wa
                 ..
             } => match choose_offer(&mime_types) {
                 Some((media, mime)) => {
-                    let Ok(fd) = offer.receive(mime) else { return };
+                    let fd = match offer.receive(mime) {
+                        Ok(fd) => fd,
+                        Err(error) if recoverable_offer_error(&error) => {
+                            publish(&events, at, Source::Ignore);
+                            continue;
+                        }
+                        Err(_) => return,
+                    };
                     Source::Wayland(media, fd.into())
                 }
                 None => Source::Ignore,
@@ -307,6 +328,42 @@ fn watch_x11(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offer_resource_failures_are_recoverable_but_connection_failures_are_not() {
+        use wl_clipboard_rs::paste::Error;
+        assert!(recoverable_offer_error(&Error::PipeCreation(
+            std::io::Error::from(std::io::ErrorKind::WouldBlock)
+        )));
+        assert!(recoverable_offer_error(&Error::ClipboardEmpty));
+        assert!(!recoverable_offer_error(&Error::NoSeats));
+    }
+
+    #[tokio::test]
+    async fn timed_out_initializer_retains_single_permit_and_observes_cancellation() {
+        let claim = WATCHER.try_acquire().unwrap();
+        let stop = Arc::new(Mutex::new(WaylandStop::default()));
+        let (release, blocked) = std::sync::mpsc::channel();
+        let worker_stop = stop.clone();
+        let worker = thread::spawn(move || {
+            let _claim = claim;
+            blocked.recv().unwrap(); // simulate a library constructor that cannot be interrupted
+            assert!(worker_stop.lock().unwrap().stopped);
+        });
+        let (socket, _other) = UnixStream::pair().unwrap();
+        let (_sender, updates) = watch::channel(None);
+        let monitor = Monitor {
+            clipboard: Clipboard(Backend::Wayland),
+            updates,
+            wayland_stop: stop,
+            _x11_stop: socket,
+        };
+        drop(monitor); // cancellation is responsive even before the cancel handle exists
+        assert!(WATCHER.try_acquire().is_err());
+        release.send(()).unwrap();
+        worker.join().unwrap();
+        assert!(WATCHER.try_acquire().is_ok());
+    }
 
     #[test]
     fn sensitive_offers_are_ignored_and_supported_images_take_priority() {

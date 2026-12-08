@@ -724,6 +724,36 @@ impl Worker {
                 activity.pair_view = PairStatus::Idle;
                 Ok(Reply::Ok)
             }
+            Command::ForgetRevoked { peer, confirmed } => {
+                if !confirmed {
+                    return Err("Confirm forgetting this revocation. Fresh pairing and approval will still be required.".into());
+                }
+                endpoint.forget_revoked(peer).map_err(peer_error)?;
+                let mut state = self.activity.borrow_mut();
+                state.pair = None;
+                state.pair_view = PairStatus::Idle;
+                state.sessions.remove_peer(peer);
+                state.sync.remove(peer);
+                Ok(Reply::Ok)
+            }
+            Command::Revoked { offset } => {
+                let devices = endpoint.revoked_devices().map_err(peer_error)?;
+                let more = devices.len() > offset.saturating_add(DEVICES_PER_PAGE);
+                Ok(Reply::Devices {
+                    entries: devices
+                        .into_iter()
+                        .skip(offset)
+                        .take(DEVICES_PER_PAGE)
+                        .map(|device| Device {
+                            key: device.noise_key,
+                            name: device.label,
+                            address: device.last_known_address,
+                            state: lyteboard_protocol::ipc::network::ConnectionState::Offline,
+                        })
+                        .collect(),
+                    more,
+                })
+            }
             Command::Devices { offset } => {
                 let devices = endpoint.trusted_devices().map_err(peer_error)?;
                 let more = devices.len() > offset.saturating_add(DEVICES_PER_PAGE);

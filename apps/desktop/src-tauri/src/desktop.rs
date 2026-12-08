@@ -662,3 +662,42 @@ fn connection_error(error: String) -> String {
         error
     }
 }
+
+#[tauri::command]
+pub(crate) async fn revoked_devices() -> Result<Vec<DeviceView>> {
+    let client = client()?;
+    let mut result = Vec::new();
+    loop {
+        let Reply::Devices { entries, more } = request(
+            &client,
+            Command::Revoked {
+                offset: result.len(),
+            },
+        )
+        .await?
+        else {
+            return Err(unexpected());
+        };
+        if more && entries.is_empty() {
+            return Err(unexpected());
+        }
+        result.extend(entries.into_iter().map(|device| DeviceView {
+            id: hex::encode(device.key),
+            name: device.name,
+            address: device.address.map(|a| a.to_string()),
+            state: device.state,
+        }));
+        if !more {
+            break;
+        }
+    }
+    Ok(result)
+}
+#[tauri::command]
+pub(crate) async fn forget_revoked(id: String, confirmed: bool) -> Result<()> {
+    mutate(Command::ForgetRevoked {
+        peer: pin(&id)?,
+        confirmed,
+    })
+    .await
+}

@@ -1,6 +1,6 @@
 # Lyteboard development handoff
 
-Lyteboard is a LAN-only clipboard-sharing project with a shared Rust core, Tauri + React desktop GUI, and native Linux/Windows CLI and daemon. The Kotlin Android companion pairs with Linux and shares foreground clipboard content, text, and images. Windows has the LAN-7A foundation, LAN-7B clipboard backend and LAN-7C desktop integration; native Windows runtime acceptance remains pending.
+Lyteboard is a LAN-only clipboard-sharing project with a shared Rust core, Tauri + React desktop GUI, and native Linux/Windows CLI and daemon. The Kotlin Android companion pairs with Linux and shares foreground clipboard content, text, and images. Linux is the primary release platform, with Android as its companion. Windows LAN-7A/7B/7C code is retained and compilation compatibility is maintained, but native acceptance and distribution are deferred to a future release because Smart App Control and signing requirements remain unresolved.
 
 ## LAN-1 checkpoint
 
@@ -916,3 +916,216 @@ Manual acceptance checklist:
   Test incoming-item copy, opt-in automatic application, selected-recipient sync,
   echo suppression, history preview/restore/resend and original-byte retention.
   Test contention retries, locked/unavailable session and startup without peers.
+
+
+## LAN-8A — Linux and Android reliability hardening
+
+Linux is the primary release platform and Android its companion. Windows code is
+preserved; native Windows acceptance and distribution are deferred pending resolution
+of Smart App Control/signing requirements. This phase adds no Windows-specific
+features or distribution packaging. Prior independent audit verification established
+that revocation itself works, while explicit recovery and Wayland watcher lifecycle
+needed targeted hardening; the unrelated backlog stays deferred.
+
+### Explicit revocation recovery
+
+`Endpoint::revoked_devices` exposes tombstones separately from active trust.
+`Endpoint::forget_revoked` durably removes only a revoked record, rejects active or
+unknown identities, invalidates any remaining channel reservations, cancels previously
+published local invitations and never creates
+trust. The existing general `Endpoint::forget` semantics are unchanged. Nothing
+expires tombstones automatically. The 32 active/128 total record limits are unchanged;
+forgetting a tombstone deliberately frees one total-record slot.
+
+CLI commands:
+
+```sh
+lyteboard devices revoked
+lyteboard devices forget-revoked DEVICE_ID --yes
+```
+
+The required `--yes` acknowledges removal of the revocation. Linux GUI Devices →
+Revoked devices lists the labels and full IDs, explains the consequences and requires
+an explicit second confirmation. Android Settings → Manage device connections shows
+revoked records even when no paired devices remain and offers a confirmation dialog.
+The typed Android API and local daemon command also require a confirmation flag.
+Fresh pairing still requires a new single-use invitation, comparison of matching
+verification codes and explicit approval on both endpoints. If the other endpoint
+still has a binding, revoke/forget that binding there deliberately as well before
+pairing again. Recovery never reconnects or silently trusts the forgotten identity.
+
+The LAN protocol and cryptography are unchanged. Local IPC gained additive paginated
+Revoked/ForgetRevoked controls, reusing the existing four-entry Devices reply and
+4 KiB bound; update GUI, CLI and daemon together. The Android typed Snapshot gains a
+separate revokedDevices list; regenerate bindings with the Rust bridge when building
+its application.
+
+### Bounded Wayland recovery
+
+Per-offer pipe creation/empty/no-MIME errors skip that offer, publish an ignore event
+and continue monitoring. This prevents a pending older selection being transmitted
+when a newer offer cannot be read. Compositor/connection failures terminate that
+subscription and trigger at most three Linux restart attempts with 250/500/1000 ms
+backoffs. Each new monitor suppresses its initial selection. Each subscription has a
+fresh automatic-send permission token and duplicate cache; tokens from failed watchers
+are permanently invalidated, so old queued clipboard changes cannot become valid
+when monitoring recovers. Existing transfer acknowledgments, recipient selection,
+sensitive-offer suppression and no-replay-on-reconnect semantics remain intact.
+
+During recovery the sender reports inactive, with its last error. After exhaustion
+it reports that monitoring stopped and asks the user to check the graphical session
+and explicitly enable sync again. Saved direction/recipient preferences are retained.
+Turning sync off aborts the supervisor and drops the monitor, canceling active event
+waits. Windows retains its previous no-automatic-restart policy.
+
+Initialization admission now uses a non-waiting semaphore acquisition. A timed-out
+or canceled initializer retains the sole permit until its thread actually exits;
+retries fail promptly rather than queueing or spawning more workers. Cancellation
+is recorded before/after library construction and uses the native cancel handle as
+soon as it exists. **The upstream synchronous constructor cannot be forcibly canceled**:
+a hung compositor can leave one quarantined initialization thread until that call
+returns. Its permit is deliberately not released early. Compositor restoration or
+an explicit daemon restart may still be needed in that case; there is no unbounded
+replacement-thread strategy. Caller startup timeout and daemon shutdown remain bounded.
+
+### Focused evidence and limits
+
+Passed:
+
+- Eight persistent-storage tests, including a new 128-tombstone capacity/free/reload
+  test and rejection of recovery on active/unknown records. Private-storage tests
+  ran outside sandbox ancestor-owner remapping, without weakening storage checks.
+- A real loopback TCP regression proves old-session invalidation, authentication
+  rejection after forgetting, and successful fresh pairing only after matching
+  approvals on both endpoints. No physical network/devices were used.
+- Five Linux clipboard tests and three shared sync tests, including simulated
+  offer-error classification, stalled-initializer cancellation/permit retention,
+  and invalidation of old automatic jobs across recovery generations.
+- Thirteen existing protocol/framing/wire tests; focused all-target Clippy for core,
+  daemon, CLI, desktop and Android bridge; frontend typecheck/lint/format and Vite
+  production build; Android ARM64 Rust core/bridge checks; Windows GNU compilation
+  of desktop, daemon and CLI (using LLVM windres); Rust formatting/diff checks.
+
+Wayland lifecycle tests are simulated; live compositor disconnect/restart, actual
+post-recovery automatic delivery and physical Android pairing/recovery acceptance
+were not run. The Android Kotlin compile attempt could not start: the default Gradle
+cache was not writable in the sandbox, and retrying with a writable temporary cache
+required downloading uncached Gradle 8.14.8, which failed with socket EPERM. Kotlin/UI
+compilation, generated-binding integration, APK and physical-device acceptance remain
+pending; the Rust Android bridge type-check is not a substitute. No CI or native
+Windows acceptance is claimed.
+
+Native follow-up (with the existing graphical/Android build prerequisites): verify
+canceling both recovery dialogs changes nothing; revoke, restart, forget, restart,
+then pair with a fresh invitation on Linux/Android. Restart the compositor during
+selected-recipient sync: no baseline/old clipboard content should be transmitted,
+new changes should send after recovery, sync-off should cancel retries, and prolonged
+failure should become inactive with a clear status. Confirm sensitive offers still
+remain local. Build Android with `apps/android/gradlew -p apps/android :app:compileDebugKotlin`
+(or the existing assembleDebug flow that regenerates bindings) in a provisioned SDK/JDK
+environment before releasing this change.
+
+## LAN-8A stabilization and CI investigation
+
+Preserved the existing LAN-8A working tree at `b2e233d9c4b7ab8ff4233e2a43e310298933ec6e`.
+Windows distribution/native acceptance stays deferred; this investigation adds no
+Windows features and changes no ACL acceptance rule.
+
+### Windows CI #20
+
+Retrieved the actual [run #20](https://github.com/arielyte/lyteboard/actions/runs/48050636802)
+and Windows job 147423141254 logs through the GitHub connector. At 2026-12-08
+11:36:08 UTC, `tests::private_storage_rejects_broad_dacl_hardlinks_and_path_escape`
+failed at `crates/windows/src/lib.rs:472:48`, opening the `std::fs::write`-created
+`sqlite-sidecar`. Explicit private-directory creation had already succeeded. Ubuntu
+completed successfully; Windows tests failed, and its later build/native harness
+steps were skipped. That run predates the uncommitted LAN-8A work.
+
+The fixture uses default-token ownership for an ordinarily created child, unlike
+production `Security::new`/CreateFileW, which explicitly sets the current user SID
+and protected user-only DACL. An elevated token can default new child owners to
+Administrators even while inheriting a user-only DACL. Inheritance supplies access
+rules, not a guarantee of current-user ownership. **The historical logs do not dump
+owner/ACL details, so that particular runner owner mismatch remains a hypothesis,
+not native proof.** It is not evidence that broad ACLs should be accepted.
+
+The smallest fixture correction explicitly sets only the inherited sidecar's owner
+to the current user, modeling supported normal-user SQLite creation. Its inherited
+DACL is untouched and must still pass the original validator. The test logs the
+original validation result before owner assignment. Production owner rejection now
+has a distinct diagnostic; validation remains strict about owner, grants, masks,
+protected directory inheritance, reparse points and hardlinks. Broad/NULL DACL,
+path-escape and hardlink rejection tests remain enabled. Elevated applications whose
+third-party-created files default to another owner still fail closed; this change
+does not claim broader production support for elevated execution.
+
+Windows GNU all-target Clippy passed for the boundary crate. There is no local
+Windows runtime. The next native CI run must verify the original-sidecar diagnostic
+(owner mismatch versus some other validation failure), successful inherited-DACL
+validation after explicit fixture ownership, and all subsequent negative checks.
+If that assertion still fails, the DACL/inheritance hypothesis needs further native
+inspection; compilation cannot resolve it. Run on Windows without skipping tests:
+
+```powershell
+whoami /user
+cargo test --locked -p lyteboard-windows tests::private_storage_rejects_broad_dacl_hardlinks_and_path_escape -- --exact --nocapture
+cargo test --locked -p lyteboard-windows
+```
+
+No CI rerun was triggered and no post-fix native pass is claimed.
+
+### Live Linux verification
+
+Built only the CLI and daemon needed by the acceptance harness. Added
+`apps/daemon/tests/lan8a_stabilization.py`, reusing disposable keyring/profile and
+nested KWin helpers. It uses synthetic content and never changes the primary desktop
+clipboard. It pauses the sender daemon, queues an old clipboard change, restarts only
+its isolated compositor at the same socket, seeds a replacement baseline, and resumes
+the daemon. It checks that neither stale value arrives, then checks actual encrypted
+delivery of a fresh clipboard change. It samples watcher thread counts twenty times
+and requires at most one; the semaphore/lifecycle unit tests provide the separate
+structural bound. This is real KWin/TCP/IPC verification on one Linux host, not a
+physical-device result or an exhaustive proof over all compositor failure modes.
+
+The harness completed successfully (exit 0), including cleanup.
+The same harness checks revoked-record listing, refusal without `--yes`, preservation
+of the tombstone after that refusal, confirmed forgetting, absence of restored active
+trust, and persistence across daemon restart. GUI/Android dialog confirmation still
+requires manual acceptance; CLI/backend verification does not establish native UI
+interaction. The first harness attempts exposed restart-readiness and duplicate-pidfd
+cleanup defects in the test helper; those were corrected without changing production
+watcher behavior.
+
+```sh
+cargo build --locked -p lyteboard-daemon -p lyteboard-cli
+PYTHONDONTWRITEBYTECODE=1 python3 apps/daemon/tests/lan8a_stabilization.py
+```
+
+### Android toolchain attempt and remaining acceptance
+
+Located JDK 21 at
+`/home/ariel/.config/craft-anything/engines/jdk/jdk-21.0.12.1+1`; the local
+`/opt/android-sdk` contains platform-tools only. The expected Gradle wrapper cache
+is absent. Attempted both Kotlin compilation and APK generation with that JDK and
+a writable temporary Gradle cache:
+
+```sh
+JAVA_HOME=/home/ariel/.config/craft-anything/engines/jdk/jdk-21.0.12.1+1 \
+GRADLE_USER_HOME=/tmp/lyteboard-lan8a-gradle \
+apps/android/gradlew -p apps/android :app:compileDebugKotlin :app:assembleDebug --offline
+```
+
+The wrapper still needs uncached Gradle 8.14.8 before Gradle's offline flag applies;
+its download failed with socket EPERM. No Kotlin compilation or new APK was produced.
+No production setting was changed to accommodate the sandbox. Run the command in a
+provisioned JDK/SDK/NDK environment with its existing populated cache; the Android
+build must regenerate the UniFFI Snapshot/forgetRevoked bindings from this Rust tree.
+
+Manual UI acceptance remains: Linux Devices → Revoked devices and Android Settings →
+Manage device connections; cancel forgetting and verify the record remains, confirm
+forgetting and verify no active trust, restart, then pair using a new invitation and
+matching approvals. Test recovery exhaustion (leave isolated compositor down),
+sync-off during retries, sensitive clipboard offers after recovery, and a deliberately
+stalled compositor constructor. The existing single quarantined-constructor limitation
+remains documented; no test here claims forced cancellation inside the upstream
+synchronous constructor. No physical Android or native Windows acceptance is claimed.

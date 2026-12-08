@@ -64,6 +64,13 @@ pub enum Command {
     BulkDownload {
         offset: usize,
     },
+    Revoked {
+        offset: usize,
+    },
+    ForgetRevoked {
+        peer: NoiseKey,
+        confirmed: bool,
+    },
     LatestReceived,
     BulkDownloadReceived {
         id: TransferId,

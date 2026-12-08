@@ -11,6 +11,8 @@
     "allow-rename-device",
     "allow-set-device-address",
     "allow-remove-device",
+    "allow-revoked-devices",
+    "allow-forget-revoked",
     "allow-send-clipboard",
     "allow-pair-invite",
     "allow-pair-import",

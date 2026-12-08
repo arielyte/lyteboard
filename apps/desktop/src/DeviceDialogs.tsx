@@ -282,3 +282,89 @@ export function DiscoverDevices({
     </Dialog>
   );
 }
+
+export function RevokedDevices({
+  close,
+  changed,
+}: {
+  close: () => void;
+  changed: (message: string) => void;
+}) {
+  const [entries, setEntries] = useState<Device[]>([]);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const refresh = useCallback(async () => {
+    try {
+      setEntries(await api.revoked());
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }, []);
+  useEffect(() => {
+    const initial = window.setTimeout(() => void refresh(), 0);
+    return () => window.clearTimeout(initial);
+  }, [refresh]);
+  async function forget(id: string) {
+    setBusy(true);
+    setError("");
+    try {
+      await api.forgetRevoked(id);
+      setSelected(null);
+      await refresh();
+      changed("Revocation forgotten. Fresh pairing and approval are required.");
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <Dialog title="Revoked devices" close={close}>
+      <p>
+        Forgetting removes the block and frees a trust-store record. It does not
+        restore trust. Create a new invitation, compare codes and approve on
+        both devices to pair again.
+      </p>
+      {error && (
+        <p role="alert" className="message danger">
+          {error}
+        </p>
+      )}
+      {entries.length === 0 && <p>No revoked devices.</p>}
+      {entries.map((device) => (
+        <div key={device.id}>
+          <strong>{device.name}</strong>
+          <p className="muted">{device.id}</p>
+          {selected === device.id ? (
+            <>
+              <p>Forget this revocation?</p>
+              <button
+                disabled={busy}
+                onClick={() => void forget(device.id)}
+                type="button"
+              >
+                Confirm forget revocation
+              </button>
+              <button
+                disabled={busy}
+                onClick={() => setSelected(null)}
+                type="button"
+              >
+                Cancel
+              </button>
+            </>
+          ) : (
+            <button
+              disabled={busy}
+              onClick={() => setSelected(device.id)}
+              type="button"
+            >
+              Forget revocation
+            </button>
+          )}
+        </div>
+      ))}
+    </Dialog>
+  );
+}

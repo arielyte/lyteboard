@@ -41,8 +41,8 @@ struct Recipient {
 
 struct Running {
     task: AbortHandle,
+    healthy: Rc<Cell<bool>>,
     last_error: Rc<RefCell<Option<String>>>,
-    _token: Rc<Cell<bool>>,
 }
 
 impl Drop for Running {
@@ -92,7 +92,7 @@ impl Sync {
     pub fn is_enabled(&self) -> bool {
         self.running
             .as_ref()
-            .is_some_and(|run| !run.task.is_finished())
+            .is_some_and(|run| !run.task.is_finished() && run.healthy.get())
     }
 
     pub fn status(&self) -> Reply {
@@ -111,18 +111,18 @@ impl Sync {
     }
 
     pub fn enable(&mut self, activity: &Shared, monitor: Monitor) {
-        let active = Rc::new(Cell::new(true));
         let last_error = Rc::new(RefCell::new(None));
+        let healthy = Rc::new(Cell::new(true));
         let task = spawn_local(run(
             monitor,
             Rc::downgrade(activity),
-            Rc::downgrade(&active),
             Rc::clone(&last_error),
+            healthy.clone(),
         ));
         self.running = Some(Running {
             task: task.abort_handle(),
+            healthy,
             last_error,
-            _token: active,
         });
     }
 }
@@ -136,7 +136,57 @@ impl Seen {
     }
 }
 
+// Each subscription gets a new permission token and fresh Seen state. Dropping a
+// generation permanently invalidates queued jobs from the disconnected watcher.
 async fn run(
+    monitor: Monitor,
+    activity: Weak<RefCell<Activity>>,
+    last_error: Rc<RefCell<Option<String>>>,
+    healthy: Rc<Cell<bool>>,
+) {
+    let mut monitor = Some(monitor);
+    #[cfg(target_os = "linux")]
+    const RECOVERIES: u32 = 3;
+    #[cfg(not(target_os = "linux"))]
+    const RECOVERIES: u32 = 0;
+    for attempt in 0..=RECOVERIES {
+        if attempt > 0 {
+            sleep(Duration::from_millis(250 * (1 << (attempt - 1)))).await;
+            let result = match lyteboard_core::clipboard::Clipboard::for_session() {
+                Ok(clipboard) => Monitor::start(clipboard).await,
+                Err(error) => Err(error),
+            };
+            match result {
+                Ok(next) => monitor = Some(next),
+                Err(error) => {
+                    *last_error.borrow_mut() = Some(error.to_string());
+                    continue;
+                }
+            }
+        }
+        healthy.set(true);
+        let generation = Rc::new(Cell::new(true));
+        *last_error.borrow_mut() = None;
+        run_once(
+            monitor.take().expect("watcher initialized"),
+            activity.clone(),
+            Rc::downgrade(&generation),
+            last_error.clone(),
+        )
+        .await;
+        generation.set(false);
+        healthy.set(false);
+        if activity.upgrade().is_none() {
+            return;
+        }
+    }
+    let reason = last_error.borrow().clone().unwrap_or_default();
+    *last_error.borrow_mut() = Some(format!(
+        "Clipboard monitoring stopped after {RECOVERIES} recovery attempts. {reason} Check the graphical session, then enable synchronization again."
+    ));
+}
+
+async fn run_once(
     mut monitor: Monitor,
     activity: Weak<RefCell<Activity>>,
     active: Weak<Cell<bool>>,
@@ -218,6 +268,28 @@ async fn run(
 mod tests {
     use super::*;
 
+    #[test]
+    fn recovered_subscription_cannot_reauthorize_jobs_from_previous_generation() {
+        let recipient = Rc::new(());
+        let old = Rc::new(Cell::new(true));
+        let event = Automatic {
+            observed: Instant::now(),
+            run: Rc::downgrade(&old),
+            recipient: Rc::downgrade(&recipient),
+        };
+        assert!(event.is_current());
+        drop(old);
+        let replacement = Rc::new(Cell::new(true));
+        assert!(!event.is_current());
+        let fresh = Automatic {
+            observed: Instant::now(),
+            run: Rc::downgrade(&replacement),
+            recipient: Rc::downgrade(&recipient),
+        };
+        assert!(fresh.is_current());
+        drop(replacement);
+        assert!(!fresh.is_current());
+    }
     #[test]
     fn copies_from_lyteboard_and_repeated_contents_are_suppressed() {
         let writes = ClipboardWrites::default();

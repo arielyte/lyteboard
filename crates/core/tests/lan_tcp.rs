@@ -478,3 +478,32 @@ async fn disconnect_during_bulk_never_completes_and_peer_can_reconnect() {
     let (mut sender, mut recipient) = session(&mut listener, &inviter, &scanner).await;
     exchange(&mut sender, &mut recipient, "fresh session").await;
 }
+
+#[tokio::test]
+async fn forgotten_revocation_requires_fresh_pairing_and_both_approvals() {
+    let (mut listener, a, b) = paired().await;
+    let (mut outgoing, mut incoming) = session(&mut listener, &a, &b).await;
+    a.revoke(b.noise_key()).unwrap();
+    let stale_invitation = listener.invite(&a).unwrap();
+    a.forget_revoked(b.noise_key()).unwrap();
+    outgoing.send_text("old channel").await.unwrap();
+    assert!(incoming.receive().await.is_err());
+    assert!(!a.is_trusted(b.noise_key()).unwrap());
+    let address = listener.local_addr().unwrap();
+    let (outgoing, incoming) = tokio::join!(
+        lan::connect_session(&b, address, a.noise_key()),
+        listener.accept(&a, "a")
+    );
+    assert!(outgoing.is_err() && incoming.is_err());
+    b.revoke(a.noise_key()).unwrap();
+    b.forget_revoked(a.noise_key()).unwrap();
+    let (old_out, old_in) = tokio::join!(
+        lan::connect_pairing(&b, &stale_invitation, "b"),
+        listener.accept(&a, "a")
+    );
+    assert!(old_out.is_err() && old_in.is_err());
+    let qr = listener.invite(&a).unwrap();
+    pair(&mut listener, &a, &b, &qr).await; // helper asserts untrusted until matching approval on both ends
+    let (mut outgoing, mut incoming) = session(&mut listener, &a, &b).await;
+    exchange(&mut outgoing, &mut incoming, "fresh trust").await;
+}

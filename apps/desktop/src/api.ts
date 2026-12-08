@@ -83,6 +83,9 @@ export const discoveryLabels: Record<DiscoveryState, string> = {
 };
 
 export const api = {
+  revoked: () => invoke<Device[]>("revoked_devices"),
+  forgetRevoked: (id: string) =>
+    invoke<void>("forget_revoked", { id, confirmed: true }),
   desktopConfiguration: () =>
     invoke<DesktopConfiguration>("desktop_configuration"),
   setDesktopPreferences: (preferences: DesktopPreferences) =>

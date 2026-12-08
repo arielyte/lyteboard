@@ -386,3 +386,64 @@ async fn peers_and_revocations_survive_restart_and_a_fresh_tcp_session() {
         Some(address)
     );
 }
+
+#[test]
+fn forgetting_revocations_persists_without_restoring_trust_and_frees_capacity() {
+    let root = TempDir::new().unwrap();
+    let path = root.path().join("profile");
+    let mut credentials = EphemeralCredentials::default();
+    let endpoint = open(&path, &mut credentials).unwrap();
+    let mut keys = Vec::new();
+    for id in 0..super::super::trust::MAX_RECORDS {
+        let key = DeviceIdentity::generate().unwrap().noise_key();
+        let mut state = endpoint.state().unwrap();
+        state
+            .trust
+            .stage(
+                id as u64,
+                TrustedDevice {
+                    route: key,
+                    noise_key: key,
+                    label: "Revoked".into(),
+                    last_known_address: None,
+                },
+            )
+            .unwrap();
+        state.trust.activate(id as u64).unwrap();
+        drop(state);
+        assert!(endpoint.forget_revoked(key).is_err()); // active bindings cannot be forgotten by recovery
+        endpoint.revoke(key).unwrap();
+        keys.push(key);
+    }
+    let new_key = DeviceIdentity::generate().unwrap().noise_key();
+    let candidate = TrustedDevice {
+        route: new_key,
+        noise_key: new_key,
+        label: "New".into(),
+        last_known_address: None,
+    };
+    assert!(matches!(
+        endpoint
+            .state()
+            .unwrap()
+            .trust
+            .stage(999, candidate.clone()),
+        Err(PeerError::Limit)
+    ));
+    endpoint.forget_revoked(keys[0]).unwrap();
+    assert!(!endpoint.is_trusted(keys[0]).unwrap());
+    assert!(
+        endpoint
+            .state()
+            .unwrap()
+            .trust
+            .stage(999, candidate)
+            .is_ok()
+    );
+    drop(endpoint);
+    let endpoint = open(&path, &mut credentials).unwrap();
+    assert_eq!(endpoint.revoked_devices().unwrap().len(), 127);
+    assert!(endpoint.trusted_devices().unwrap().is_empty());
+    assert!(!endpoint.is_trusted(keys[0]).unwrap());
+    assert!(endpoint.forget_revoked(keys[0]).is_err());
+}

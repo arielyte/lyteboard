@@ -55,6 +55,15 @@ pub enum PairCommand {
 
 #[derive(Subcommand)]
 pub enum DeviceCommand {
+    /// List durable revoked identities.
+    Revoked,
+    /// Remove a revocation; does not trust the device. Requires fresh pairing.
+    ForgetRevoked {
+        #[arg(value_parser = parse_key)]
+        device: [u8; 32],
+        #[arg(long, required = true)]
+        yes: bool,
+    },
     /// List paired devices and their identifiers.
     List,
     /// Change a paired device's local display name.
@@ -170,7 +179,23 @@ pub async fn run(client: &Client, command: Command) -> Result<(), CommandError> 
             }
         },
         Command::Devices { command } => match command {
-            DeviceCommand::List => list_devices(client).await?,
+            DeviceCommand::List => list_devices(client, false).await?,
+            DeviceCommand::Revoked => list_devices(client, true).await?,
+            DeviceCommand::ForgetRevoked { device: peer, yes } => {
+                expect_ok(
+                    request(
+                        client,
+                        Request::ForgetRevoked {
+                            peer,
+                            confirmed: yes,
+                        },
+                    )
+                    .await?,
+                )?;
+                println!(
+                    "Revocation forgotten. Device remains untrusted; create a fresh invitation and compare/approve codes on both devices."
+                );
+            }
             DeviceCommand::Rename { device: peer, name } => {
                 expect_ok(request(client, Request::Rename { peer, name }).await?)?;
                 println!("Device renamed");
@@ -221,10 +246,18 @@ pub async fn run(client: &Client, command: Command) -> Result<(), CommandError> 
     Ok(())
 }
 
-async fn list_devices(client: &Client) -> Result<(), CommandError> {
+async fn list_devices(client: &Client, revoked: bool) -> Result<(), CommandError> {
     let mut offset = 0;
     loop {
-        let Reply::Devices { entries, more } = request(client, Request::Devices { offset }).await?
+        let Reply::Devices { entries, more } = request(
+            client,
+            if revoked {
+                Request::Revoked { offset }
+            } else {
+                Request::Devices { offset }
+            },
+        )
+        .await?
         else {
             return Err(unexpected());
         };

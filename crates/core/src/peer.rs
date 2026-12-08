@@ -137,6 +137,18 @@ impl Endpoint {
         Ok(self.state()?.trust.active_devices())
     }
 
+    pub fn revoked_devices(&self) -> Result<Vec<TrustedDevice>, Error> {
+        Ok(self.state()?.trust.revoked_devices())
+    }
+    /// Remove only an explicit revocation. Trust remains absent until fresh pairing.
+    pub fn forget_revoked(&self, route: RouteId) -> Result<(), Error> {
+        let mut state = self.state()?;
+        state.trust.forget_revoked(&route)?;
+        state.disconnect(route);
+        state.clear_invite(); // previously published invitations must not authorize recovery
+        Ok(())
+    }
+
     /// Remember a dial hint for an active LAN pin. This does not change trust.
     pub fn remember_address(&self, peer: NoiseKey, address: SocketAddr) -> Result<(), Error> {
         validate_lan_address(address)?;

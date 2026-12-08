@@ -138,12 +138,17 @@ time.sleep(3600)
             process = subprocess.Popen(command, env=compositor_env, stdout=log,
                                        stderr=log, start_new_session=True)
         self.process = process
+        self.restart_command = command
+        self.restart_env = compositor_env
+        self.restart_socket = socket
+        self.restart_log = home / "kwin-restart.log"
         try:
             wait_for(socket.is_socket)
             pidfd = os.pidfd_open(int(compositor_pid.read_text()))
         except BaseException:
             stop_kwin(process)
             raise
+        self.pidfd = pidfd
         cleanup.callback(stop_kwin, process, pidfd)
         device.env.update(XDG_SESSION_TYPE="wayland", WAYLAND_DISPLAY=str(socket))
         if x11:
@@ -152,6 +157,16 @@ time.sleep(3600)
             device.env.update(json.loads(xenv.read_text()))
             device.env["XDG_SESSION_TYPE"] = "x11"
         self.env = device.env
+
+    def restart(self):
+        """Restart only this isolated compositor, retaining its socket address."""
+        stop_kwin(self.process, os.dup(self.pidfd))
+        self.restart_socket.unlink(missing_ok=True)
+        with self.restart_log.open("wb") as log:
+            self.process = subprocess.Popen(self.restart_command, env=self.restart_env,
+                                            stdout=log, stderr=log, start_new_session=True)
+        self.cleanup.callback(stop_kwin, self.process)
+        wait_for(self.restart_socket.is_socket)
 
     def read(self, mime=None):
         command = (["xclip", "-selection", "clipboard", "-out", "-target", mime or "UTF8_STRING"]

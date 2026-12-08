@@ -124,6 +124,7 @@ pub struct HistoryItem {
 pub struct Snapshot {
     pub id: String,
     pub devices: Vec<Device>,
+    pub revoked_devices: Vec<Device>,
     pub pairing: PairState,
     pub send_status: String,
     pub latest: Option<Received>,
@@ -268,6 +269,19 @@ impl Mobile {
             .trusted_devices()
             .map_err(|error| MobileError::message(error.to_string()))?;
         Ok(Snapshot {
+            revoked_devices: self
+                .engine
+                .endpoint
+                .revoked_devices()
+                .map_err(|e| MobileError::message(e.to_string()))?
+                .into_iter()
+                .map(|device| Device {
+                    id: hex::encode(device.noise_key),
+                    label: device.label,
+                    address: device.last_known_address.map(|a| a.to_string()),
+                    connection: Connection::Offline,
+                })
+                .collect(),
             id: hex::encode(self.engine.endpoint.noise_key()),
             devices: devices
                 .into_iter()
@@ -426,6 +440,23 @@ impl Mobile {
                 connection.wake.notify_one();
             }
         }
+    }
+
+    pub fn forget_revoked(&self, device_id: String, confirmed: bool) -> Result<(), MobileError> {
+        if !confirmed {
+            return Err(MobileError::message(
+                "Confirm forgetting this revocation; fresh pairing is required.",
+            ));
+        }
+        let peer = parse_pin(&device_id)?;
+        let mut model = self.engine.model();
+        self.engine
+            .endpoint
+            .forget_revoked(peer)
+            .map_err(|e| MobileError::message(e.to_string()))?;
+        model.remove_peer(peer);
+        model.hints.remove(&peer);
+        Ok(())
     }
 
     pub fn remove_device(&self, device_id: String) -> Result<(), MobileError> {

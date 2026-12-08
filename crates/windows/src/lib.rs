@@ -170,7 +170,13 @@ pub fn check_private_file(file: &File) -> io::Result<()> {
         }
         let _allocation = Local(sd);
         let sid = user_sid()?;
-        if owner.is_null() || sid_text(owner)? != sid || acl.is_null() || (*acl).AceCount != 1 {
+        if owner.is_null() || sid_text(owner)? != sid {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Windows object owner differs from the current user (check the process default owner/elevation).",
+            ));
+        }
+        if acl.is_null() || (*acl).AceCount != 1 {
             return Err(denied());
         }
         let mut ace = ptr::null_mut();
@@ -469,6 +475,42 @@ mod tests {
         std::fs::create_dir(path.join("inherited-directory")).unwrap();
         assert!(PrivateDir::open(&path.join("inherited-directory")).is_err());
         std::fs::write(path.join("sqlite-sidecar"), b"private").unwrap();
+        // Elevated runner tokens can default newly created files to the Administrators
+        // owner. Model the supported normal-user sidecar owner, leaving its inherited
+        // DACL untouched so this still tests real child ACL inheritance.
+        let sidecar = open(
+            &path.join("sqlite-sidecar"),
+            GENERIC_READ | WRITE_OWNER,
+            OPEN_EXISTING,
+            false,
+        )
+        .unwrap();
+        eprintln!(
+            "Inherited sidecar before explicit fixture owner: {:?}",
+            check_private_file(&sidecar)
+        );
+        unsafe {
+            let mut sid = ptr::null_mut();
+            checked(ConvertStringSidToSidW(
+                wide(user_sid().unwrap()).unwrap().as_ptr(),
+                &mut sid,
+            ))
+            .unwrap();
+            let _sid = Local(sid);
+            assert_eq!(
+                SetSecurityInfo(
+                    sidecar.as_raw_handle(),
+                    SE_FILE_OBJECT,
+                    OWNER_SECURITY_INFORMATION,
+                    sid,
+                    ptr::null_mut(),
+                    ptr::null(),
+                    ptr::null()
+                ),
+                0
+            );
+        }
+        drop(sidecar);
         dir.open_file("sqlite-sidecar", false).unwrap();
         let file = dir.open_file("data", true).unwrap();
         check_private_file(&file).unwrap();

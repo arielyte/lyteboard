@@ -264,7 +264,7 @@ internal fun CompanionScreen(model: PeerModel) = CompanionTheme(model.appearance
                     item {
                         Panel {
                             Toggle("LAN discovery", "Find updated addresses for devices you already trust.", model.discover, model::setDiscovery)
-                            OutlinedButton(onClick = { advanced = true }, enabled = devices.isNotEmpty()) { Text("Manage device connections") }
+                            OutlinedButton(onClick = { advanced = true }, enabled = devices.isNotEmpty() || snapshot?.revokedDevices.orEmpty().isNotEmpty()) { Text("Manage device connections") }
                             Muted("Transfers are encrypted end to end and stay on the local network. Lyteboard connects while open.")
                         }
                     }
@@ -311,7 +311,7 @@ internal fun CompanionScreen(model: PeerModel) = CompanionTheme(model.appearance
         )
     }
 
-    if (advanced) ConnectionsDialog(model, devices) { advanced = false }
+    if (advanced) ConnectionsDialog(model, devices, snapshot?.revokedDevices.orEmpty()) { advanced = false }
     if (limits) RetentionDialog(model.retention, { limits = false }) { value ->
         model.saveRetention(value)
         limits = false

@@ -11,7 +11,7 @@ import {
   type DesktopNotice,
   type ReceivedItem,
 } from "./api";
-import { DiscoverDevices, ManageDevice } from "./DeviceDialogs";
+import { DiscoverDevices, ManageDevice, RevokedDevices } from "./DeviceDialogs";
 import { History } from "./History";
 import { Settings } from "./Settings";
 import { PairDialog, type PairMode } from "./PairDialog";
@@ -21,6 +21,7 @@ export type Theme = "system" | "light" | "dark";
 type Modal =
   | { kind: "pair"; mode: PairMode }
   | { kind: "discover" }
+  | { kind: "revoked" }
   | { kind: "manage"; device: Device };
 export type Connection =
   | { state: "checking" | "offline" }
@@ -343,6 +344,12 @@ export function App() {
                   Discover
                 </button>
                 <button
+                  onClick={() => setModal({ kind: "revoked" })}
+                  type="button"
+                >
+                  Revoked devices
+                </button>
+                <button
                   className="primary"
                   onClick={() => setModal({ kind: "pair", mode: "invite" })}
                   type="button"
@@ -567,6 +574,9 @@ export function App() {
           />
         )}
       </main>
+      {modal?.kind === "revoked" && (
+        <RevokedDevices close={() => setModal(null)} changed={changed} />
+      )}
       {modal?.kind === "manage" && (
         <ManageDevice
           device={modal.device}

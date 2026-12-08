@@ -220,11 +220,12 @@ internal fun PreviewDialog(
 }
 
 @Composable
-internal fun ConnectionsDialog(model: PeerModel, devices: List<Device>, close: () -> Unit) {
+internal fun ConnectionsDialog(model: PeerModel, devices: List<Device>, revoked: List<Device>, close: () -> Unit) {
     var selected by remember { mutableStateOf(devices.firstOrNull()?.id) }
     val device = devices.firstOrNull { it.id == selected }
     var address by remember(device?.id) { mutableStateOf(device?.address.orEmpty()) }
     var remove by remember { mutableStateOf(false) }
+    var forget by remember { mutableStateOf<Device?>(null) }
     AlertDialog(
         onDismissRequest = close,
         title = { Text("Device connections") },
@@ -232,6 +233,11 @@ internal fun ConnectionsDialog(model: PeerModel, devices: List<Device>, close: (
             Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (devices.isEmpty()) Text("No paired devices.")
+                if (revoked.isNotEmpty()) {
+                    Text("Revoked devices")
+                    Text("Forgetting frees a record but does not restore trust. A fresh invitation, code comparison and approval are required.")
+                    revoked.forEach { peer -> TextButton(onClick = { forget = peer }) { Text("Forget revocation: ${peer.label}") } }
+                }
                 devices.forEach { peer ->
                     TextButton(onClick = { selected = peer.id }, enabled = selected != peer.id) { Text(peer.label) }
                 }
@@ -254,6 +260,12 @@ internal fun ConnectionsDialog(model: PeerModel, devices: List<Device>, close: (
         },
         confirmButton = { TextButton(onClick = close) { Text("Done") } },
     )
+    forget?.let { peer ->
+        AlertDialog(onDismissRequest = { forget = null }, title = { Text("Forget revocation for ${peer.label}?") },
+            text = { Text("This device remains untrusted. Pair again with a fresh invitation and approve matching codes on both devices.") },
+            confirmButton = { TextButton(onClick = { model.operation { it.forgetRevoked(peer.id, true) }; forget = null; close() }) { Text("Forget revocation") } },
+            dismissButton = { TextButton(onClick = { forget = null }) { Text("Cancel") } })
+    }
     if (remove && device != null) AlertDialog(
         onDismissRequest = { remove = false },
         title = { Text("Remove ${device.label}?") },

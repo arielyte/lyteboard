@@ -8,6 +8,8 @@ fn main() {
         "rename_device",
         "set_device_address",
         "remove_device",
+        "revoked_devices",
+        "forget_revoked",
         "send_clipboard",
         "pair_invite",
         "pair_import",
