@@ -10,8 +10,11 @@ mod desktop_preferences;
 mod instance;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod lifecycle;
-#[cfg(target_os = "linux")]
+#[cfg_attr(target_os = "windows", path = "tray_windows.rs")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 mod tray;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod tray_common;
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 use desktop::*;

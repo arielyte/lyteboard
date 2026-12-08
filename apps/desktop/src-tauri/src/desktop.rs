@@ -209,10 +209,10 @@ pub(crate) struct DeliveryView {
 
 #[tauri::command]
 pub(crate) async fn send_clipboard(recipients: Vec<String>) -> Result<Vec<DeliveryView>> {
-    #[cfg(target_os = "linux")]
-    return send_on_linux(recipients).await;
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    return send_from_clipboard(recipients).await;
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         let _ = recipients;
         Err("Clipboard sharing is currently supported on Linux.".into())
@@ -240,8 +240,8 @@ pub(crate) fn recipients(ids: Vec<String>) -> Result<Vec<String>> {
         .collect()
 }
 
-#[cfg(target_os = "linux")]
-async fn send_on_linux(ids: Vec<String>) -> Result<Vec<DeliveryView>> {
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+async fn send_from_clipboard(ids: Vec<String>) -> Result<Vec<DeliveryView>> {
     use lyteboard_core::clipboard::Clipboard;
     let _permit = SENDING
         .try_acquire()
@@ -283,7 +283,7 @@ async fn delivery_results(
                 pending.push((index, receipt));
                 Some("Delivery was not confirmed before the deadline.".into())
             }
-            QueueOutcome::Error(error) => Some(error),
+            QueueOutcome::Error(error) => Some(connection_error(error)),
         };
         results.push(DeliveryView { id, error });
     }
@@ -297,7 +297,9 @@ async fn delivery_results(
                         waiting.push((index, id));
                         continue;
                     }
-                    Ok(Ok(Reply::Delivery(Delivery::Failed(error))) | Err(error)) => Some(error),
+                    Ok(Ok(Reply::Delivery(Delivery::Failed(error))) | Err(error)) => {
+                        Some(connection_error(error))
+                    }
                     Ok(Ok(_)) => Some(unexpected()),
                     Err(_) => continue,
                 };
@@ -382,7 +384,9 @@ pub(crate) async fn pair_status() -> Result<PairView> {
         PairStatus::Compare { code } => PairView::Compare { code },
         PairStatus::Approving => PairView::Approving,
         PairStatus::Paired => PairView::Paired,
-        PairStatus::Failed(error) => PairView::Failed { error },
+        PairStatus::Failed(error) => PairView::Failed {
+            error: connection_error(error),
+        },
     })
 }
 
@@ -591,7 +595,7 @@ pub(crate) async fn copy_received(id: String) -> Result<()> {
 
 #[tauri::command]
 pub(crate) async fn restore_history(id: i64) -> Result<()> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     {
         let clipboard = lyteboard_core::clipboard::Clipboard::for_session()
             .map_err(|error| error.to_string())?;
@@ -605,7 +609,7 @@ pub(crate) async fn restore_history(id: i64) -> Result<()> {
             .await
             .map_err(|error| error.to_string());
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         let _ = id;
         Err("Clipboard history is currently supported on Linux.".into())
@@ -644,4 +648,17 @@ pub(crate) async fn clear_history(confirmed: bool) -> Result<()> {
         return Err("Confirm that you want to clear all history.".into());
     }
     mutate(Command::History(HistoryCommand::Clear)).await
+}
+
+fn connection_error(error: String) -> String {
+    #[cfg(target_os = "windows")]
+    {
+        format!(
+            "{error} Check that both devices are on the same LAN, the listener uses the current LAN IP, and Windows Firewall allows Lyteboard on your private network. Check the invitation/code when pairing; reconnect or refresh after correcting the problem. Lyteboard does not change firewall rules."
+        )
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        error
+    }
 }

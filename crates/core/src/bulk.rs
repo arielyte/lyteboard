@@ -42,10 +42,10 @@ pub enum Error {
     Integrity,
     #[error("Payload validation failed.")]
     Validation,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     #[error("The converted clipboard PNG exceeds the {0}-byte limit.")]
     ClipboardPngLimit(usize),
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     #[error("Could not encode a compatible PNG for the clipboard.")]
     ClipboardPngEncoding,
 }
@@ -235,7 +235,7 @@ pub async fn thumbnail(
 }
 
 /// Windows local bulk downloads retain the original validated representation.
-/// The Windows clipboard adapter remains unavailable in LAN-7A.
+/// Native publication creates compatible local representations separately.
 #[cfg(target_os = "windows")]
 pub async fn clipboard_payload(
     original: std::sync::Arc<Payload>,
@@ -271,7 +271,7 @@ pub async fn clipboard_payload(
     .map_err(|_| Error::Validation)?
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn encode_clipboard_png(
     color: ColorType,
     width: u32,
@@ -597,5 +597,139 @@ mod tests {
             .chunk(id, 0, &payload.bytes()[..CHUNK_BYTES])
             .unwrap();
         assert!(matches!(receiver.finish(id).await, Err(Error::Sequence)));
+    }
+}
+
+/// Local Windows representations; the authenticated original is never replaced.
+#[cfg(any(target_os = "windows", all(test, target_os = "linux")))]
+type WindowsImage = (Zeroizing<Vec<u8>>, Zeroizing<Vec<u8>>);
+
+#[cfg(any(target_os = "windows", all(test, target_os = "linux")))]
+pub(crate) fn windows_clipboard_image(media: Media, bytes: &[u8]) -> Result<WindowsImage, Error> {
+    decode_image(media, bytes, |color, width, height, pixels| {
+        let png = encode_clipboard_png(color, width, height, pixels, Media::Png.limit())?;
+        let rgba = image::load_from_memory(&png)
+            .map_err(|_| Error::Image)?
+            .to_rgba8();
+        let mut dib = Zeroizing::new(vec![0; 124]);
+        dib[0..4].copy_from_slice(&124u32.to_le_bytes());
+        dib[4..8].copy_from_slice(&(width as i32).to_le_bytes());
+        dib[8..12].copy_from_slice(&(-(height as i32)).to_le_bytes());
+        dib[12..14].copy_from_slice(&1u16.to_le_bytes());
+        dib[14..16].copy_from_slice(&32u16.to_le_bytes());
+        dib[16..20].copy_from_slice(&3u32.to_le_bytes());
+        for (offset, mask) in [
+            (40, 0x00ff0000u32),
+            (44, 0x0000ff00),
+            (48, 0x000000ff),
+            (52, 0xff000000),
+            (56, 0x73524742),
+        ] {
+            dib[offset..offset + 4].copy_from_slice(&mask.to_le_bytes());
+        }
+        for p in rgba.pixels() {
+            dib.extend_from_slice(&[p[2], p[1], p[0], p[3]]);
+        }
+        Ok((png, dib))
+    })
+}
+
+/// Accept bounded, uncompressed 24/32-bit DIBs and standard 32-bit V5 masks.
+#[cfg(any(target_os = "windows", all(test, target_os = "linux")))]
+pub(crate) fn windows_dib_png(bytes: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> {
+    let word = |at: usize| -> Result<u32, Error> {
+        Ok(u32::from_le_bytes(
+            bytes
+                .get(at..at + 4)
+                .ok_or(Error::Image)?
+                .try_into()
+                .map_err(|_| Error::Image)?,
+        ))
+    };
+    let header = word(0)? as usize;
+    if ![40, 108, 124].contains(&header) || bytes.len() < header {
+        return Err(Error::Image);
+    }
+    let width = word(4)? as i32;
+    let height = word(8)? as i32;
+    let bits = u16::from_le_bytes(bytes[14..16].try_into().map_err(|_| Error::Image)?);
+    let compression = word(16)?;
+    if word(32)? != 0
+        || (header == 124 && (word(112)? != 0 || word(116)? != 0))
+        || width <= 0
+        || height == 0
+        || height == i32::MIN
+        || width as u32 > MAX_AXIS
+        || height.unsigned_abs() > MAX_AXIS
+        || width as u64 * height.unsigned_abs() as u64 > MAX_PIXELS
+        || bytes[12..14] != [1, 0]
+        || ![24, 32].contains(&bits)
+        || !(compression == 0
+            || (compression == 3
+                && bits == 32
+                && header >= 108
+                && word(40)? == 0xff0000
+                && word(44)? == 0xff00
+                && word(48)? == 0xff))
+    {
+        return Err(Error::Image);
+    }
+    let (w, h) = (width as usize, height.unsigned_abs() as usize);
+    let stride = (w * usize::from(bits)).div_ceil(32) * 4;
+    let pixels = bytes.get(header..header + stride * h).ok_or(Error::Image)?;
+    let mut rgb = Zeroizing::new(Vec::with_capacity(w * h * 4));
+    for y in 0..h {
+        let row = if height > 0 { h - 1 - y } else { y };
+        for x in 0..w {
+            let at = row * stride + x * usize::from(bits / 8);
+            rgb.extend_from_slice(&[
+                pixels[at + 2],
+                pixels[at + 1],
+                pixels[at],
+                if compression == 3 && word(52)? == 0xff000000 {
+                    pixels[at + 3]
+                } else {
+                    255
+                },
+            ]);
+        }
+    }
+    encode_clipboard_png(
+        ColorType::Rgba8,
+        w as u32,
+        h as u32,
+        &rgb,
+        Media::Png.limit(),
+    )
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "windows")))]
+mod windows_clipboard_tests {
+    use super::*;
+    #[test]
+    fn dib_roundtrip_preserves_pixels_and_rejects_hostile_headers() {
+        let pixels = [255, 0, 0, 255, 0, 255, 0, 128];
+        let png =
+            encode_clipboard_png(ColorType::Rgba8, 2, 1, &pixels, Media::Png.limit()).unwrap();
+        let (published, dib) = windows_clipboard_image(Media::Png, &png).unwrap();
+        assert_eq!(
+            image::load_from_memory(&published)
+                .unwrap()
+                .to_rgba8()
+                .as_raw(),
+            &pixels
+        );
+        let restored = windows_dib_png(&dib).unwrap();
+        assert_eq!(
+            image::load_from_memory(&restored)
+                .unwrap()
+                .to_rgba8()
+                .as_raw(),
+            &pixels
+        );
+        assert!(windows_dib_png(&dib[..125]).is_err());
+        let mut hostile = dib.to_vec();
+        hostile[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(windows_dib_png(&hostile).is_err());
     }
 }

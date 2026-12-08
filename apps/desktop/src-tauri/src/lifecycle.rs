@@ -227,7 +227,6 @@ pub(crate) fn show(app: &AppHandle) {
     }
 }
 
-#[cfg(target_os = "linux")]
 pub(crate) fn tray_status(app: &AppHandle, available: bool) {
     let state = app.state::<Desktop>();
     if state.tray_available.swap(available, Ordering::Relaxed) != available {
@@ -240,6 +239,14 @@ pub(crate) fn tray_status(app: &AppHandle, available: bool) {
 }
 
 pub(crate) fn window_event(window: &tauri::Window, event: &WindowEvent) {
+    #[cfg(target_os = "windows")]
+    if window.label() == "main"
+        && matches!(event, WindowEvent::Resized(_))
+        && window.is_minimized().unwrap_or(false)
+        && window.state::<Desktop>().preferences().minimize_to_tray
+    {
+        let _ = hide(window.app_handle());
+    }
     if window.label() == "main"
         && let WindowEvent::CloseRequested { api, .. } = event
         && window.state::<Desktop>().preferences().close_to_tray
@@ -288,4 +295,12 @@ pub(crate) fn setup(app: &mut App, instance: Option<Instance>) {
     }
     #[cfg(target_os = "linux")]
     tauri::async_runtime::spawn(crate::tray::run(handle));
+    #[cfg(target_os = "windows")]
+    if let Err(error) = crate::tray::setup(&handle) {
+        notify(
+            &handle,
+            format!("System tray unavailable: {error}. Keep the window open or reopen Lyteboard."),
+            true,
+        );
+    }
 }

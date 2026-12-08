@@ -7,7 +7,7 @@ pub mod ipc;
 #[cfg(target_os = "windows")]
 pub use lyteboard_windows as windows;
 #[cfg(target_os = "windows")]
-#[path = "clipboard_unsupported.rs"]
+#[path = "clipboard_windows.rs"]
 pub mod clipboard;
 pub mod peer;
 

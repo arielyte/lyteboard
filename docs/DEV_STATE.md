@@ -1,6 +1,6 @@
 # Lyteboard development handoff
 
-Lyteboard is a LAN-only clipboard-sharing project with a shared Rust core, Tauri + React desktop GUI, and native Linux/Windows CLI and daemon. The Kotlin Android companion pairs with Linux and shares foreground clipboard content, text, and images. Windows has the LAN-7A platform foundation; native Windows runtime acceptance remains pending.
+Lyteboard is a LAN-only clipboard-sharing project with a shared Rust core, Tauri + React desktop GUI, and native Linux/Windows CLI and daemon. The Kotlin Android companion pairs with Linux and shares foreground clipboard content, text, and images. Windows has the LAN-7A foundation, LAN-7B clipboard backend and LAN-7C desktop integration; native Windows runtime acceptance remains pending.
 
 ## LAN-1 checkpoint
 
@@ -720,3 +720,199 @@ cargo test --locked --workspace
 ## Remaining work
 
 Daemon integration and service advertisement are shared by Linux and Windows; Windows runtime and physical interoperability acceptance remain pending (see LAN-7A). Binding to a new local IP after DHCP or interface changes still requires changing the listener or restarting the daemon with the updated `LYTEBOARD_LISTEN_ADDR`. Multicast can be blocked by the LAN. Use the paired device’s manual address for a current on-link fallback. Scoped IPv6 link-local addresses are outside the current wire format. Connection status follows confirmed TCP sessions and can lag a silent link failure until keepalive detects it. Image MIME availability depends on the source application and clipboard owner. Animated images and file lists are outside the supported formats. Bulk transfers need LAN-4B at both endpoints. The desktop clipboard manager can retain a copy independently. Restart the daemon from the graphical session if automatic clipboard access fails.
+
+## LAN-7B — native Windows clipboard (runtime acceptance pending)
+
+The Windows adapter now supports manual clipboard send/copy, automatic application,
+and selected-recipient synchronization through the existing shared daemon/CLI/GUI
+paths. Privacy defaults are unchanged: sending, application and history remain
+opt-in. Tray, login startup and packaging are still outside this milestone.
+
+`crates/windows/src/clipboard.rs` owns the Win32 FFI, HGLOBAL lifetime and hidden
+message-only windows. `crates/core/src/clipboard_windows.rs` adapts it to the shared
+clipboard interface. Reads/writes run on blocking workers. OpenClipboard contention
+retries every 10 ms for at most 500 ms, then returns a retryable error without
+emptying the existing clipboard. Native delayed rendering by another application
+can still block GetClipboardData; it has no application-enforced cancellation.
+
+Text uses CF_UNICODETEXT with strict UTF-16 decoding and the existing UTF-8 byte
+limit, supporting Hebrew, emoji and multiline content. Images accept registered
+PNG, JFIF/JPEG and WebP formats plus bounded uncompressed 24/32-bit DIB and standard
+32-bit bitfield V4/V5 layouts. Unsupported palettes, compression, masks and embedded
+V5 profiles are rejected. PNG/JPEG/WebP publication creates PNG and top-down BGRA
+DIBV5 with alpha masks for application compatibility. Local conversion does not
+replace the original payload: network transfer, history and resend retain original
+encoded bytes. Existing image validation, dimensions, decoded size and encoded
+payload limits apply; local PNG conversion may fail if it exceeds the PNG limit.
+
+AddClipboardFormatListener/WM_CLIPBOARDUPDATE supplies native change events with
+coalesced sequence numbers, without clipboard polling. Startup skips the baseline;
+reads reject replaced selections. The shared sender still enforces trusted selected
+recipients, quiet period, event age, echo fingerprints and duplicate suppression;
+reconnection does not replay stale clipboard content.
+
+Automatic reads skip ExcludeClipboardContentFromMonitorProcessing and zero-valued
+CanIncludeInClipboardHistory/CanUploadToCloudClipboard markers. Publications set
+all three exclusion markers before content. These indicators are advisory and do
+not guarantee secret detection or prevent other same-session applications reading
+content. See Microsoft’s [clipboard formats documentation](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats).
+Clipboard access requires the user's interactive Windows desktop; service/session
+isolation, RDP clipboard redirection, real application paste and display/session
+loss still need native acceptance. A failed native listener reports inactive sync;
+explicit enable retries it. Clipboard publication is not atomic across formats:
+a failure after EmptyClipboard can leave partial marked content.
+
+### Focused verification
+
+- Linux: six bulk tests (including new DIB/alpha roundtrip and hostile/truncated
+  headers), three Linux clipboard tests, and two shared synchronization tests passed.
+- Windows GNU cross-checks cover core, Windows FFI, daemon, CLI and desktop;
+  all-target Clippy passed with warnings denied. Android ARM64 core/bridge checks
+  passed. Linux core/daemon all-target Clippy, formatting and diff checks passed.
+- No Windows host or Wine is available here. Compilation is not native runtime
+  verification. The existing Windows CLI harness now expects native copy success.
+- Two opt-in tests replace the real Windows clipboard. Run only in a disposable
+  interactive desktop, serially:
+
+```powershell
+cargo test --locked -p lyteboard-core native_unicode_notifications_privacy_and_images -- --ignored --test-threads=1
+cargo test --locked -p lyteboard-windows locked_clipboard_has_bounded_retry_and_recovers -- --ignored --test-threads=1
+python apps/daemon/tests/windows_cli.py
+```
+
+These cover native Unicode, notifications, exclusion handling, image publication,
+and bounded lock contention. Physical Windows/Linux/Android clipboard transfers,
+selected-recipient auto sync, actual application paste and multi-device echo
+acceptance remain pending. Linux/Android production clipboard behavior is unchanged.
+
+### Deferred engineering backlog (not implemented in LAN-7B)
+
+Independent audit verification found no confirmed issue requiring Windows development
+to halt. Keep these separate from native clipboard implementation:
+
+- Explicit revoked-device recovery and tombstone management.
+- Bounded Wayland watcher recovery.
+- Windows TCP keepalive and stale-session detection.
+- Measurement of LAN worker blocking and persistence latency.
+- Serialized IPC diagnostic bounds.
+- Queued and in-flight delivery regression coverage during connection convergence.
+- Legacy protocol and identity compatibility review.
+- Shared cross-platform behavioral regression tests.
+
+The previous LAN-7A note describing an uncommitted workspace predates commit
+`2d64491e8fd01b2979a1c2255f21b5e28a0e9a40`; this phase started from that clean commit.
+
+
+## LAN-7C — Windows desktop integration (native acceptance pending)
+
+The shared Tauri frontend now uses the Windows clipboard adapter for GUI send and
+history restore as well as incoming-item copy. Pairing, device rename/address/removal,
+listener/discovery, received metadata, selected-recipient automatic synchronization,
+history previews/resend/delete and settings continue through the shared authenticated
+IPC commands. No separate frontend or daemon protocol was introduced. Existing
+foreground/focus refresh reconnects to a restarted daemon; failures do not require
+restarting the GUI.
+
+The native Windows notification-area menu uses Tauri's tray API, with Open, send
+to the Devices selection, pause/resume automatic synchronization, daemon/session
+status, last-action feedback, Quit GUI, and Stop daemon and quit. Left click opens
+the window. Action handlers and snapshots are shared with the Linux tray through
+`tray_common.rs`; Linux retains its StatusNotifier backend. Tray creation/update
+errors leave/show the window and report actionable feedback. Explorer restart,
+icon overflow and taskbar behavior need native acceptance.
+
+Start daemon when Lyteboard opens, close to tray and minimize to tray are persisted,
+independent opt-ins. Native minimize events and the existing toolbar action respect
+the minimize preference. Without an available tray, hiding fails and normal window
+close stays available. Closing/quitting the GUI leaves the daemon running unless
+Stop daemon is explicitly selected. The existing private GUI lock prevents duplicate
+windows per runtime profile; a duplicate Windows launch exits without foreground
+activation of the existing window. The authenticated launcher/daemon locks continue
+to serialize concurrent daemon starts. No single-instance protection was weakened.
+
+Open Lyteboard at login independently registers the quoted current executable under
+`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `Lyteboard`.
+It requires no administrator access, does not start the daemon unless that separate
+preference is enabled, and never edits HKLM or creates a service/task. Paths with
+spaces/Unicode are quoted; unsupported/control-containing or over-260-character
+commands are rejected. Registration changes refuse an existing different command.
+Moving the executable can therefore require removing the old user Run entry before
+registering the new path. Windows Startup Apps policy can disable a registered entry;
+the GUI reports registration, not a guarantee that Windows will execute it.
+See [Microsoft Run key documentation](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys)
+and [Tauri tray API](https://v2.tauri.app/learn/system-tray/).
+
+Startup errors retain sibling-executable/readiness diagnostics; tray errors also
+appear in the window and menu. Windows pairing/delivery failures retain their cause
+and suggest checking the current LAN listener, same-network reachability and private
+network firewall permission. No firewall rule is created or changed. Clipboard
+errors identify interactive-session access and retry; LAN-7B contention handling
+and clipboard limits remain unchanged. All privacy defaults remain off/opt-in.
+The deferred backlog above is untouched. Packaging/installers remain deferred.
+
+### Verification evidence
+
+- Passed locally: Windows GNU all-target Clippy (warnings denied) for desktop and
+  Windows FFI, including new registry and desktop-preference test sources. Resource
+  compilation used the installed LLVM tool, not a stub:
+
+```sh
+RC_x86_64_pc_windows_gnu=/usr/bin/llvm-windres cargo clippy --locked --target x86_64-pc-windows-gnu -p lyteboard-desktop -p lyteboard-windows --all-targets -- -D warnings
+```
+
+- Passed: Linux desktop/Windows-boundary all-target Clippy, frontend typecheck,
+  lint, formatting and Vite production build; seven shared network regressions,
+  six bulk/image regressions, and the Linux desktop preference/login-entry test.
+  That private-path test initially failed under sandbox UID remapping and passed
+  unchanged outside it. Android ARM64 core/bridge checks, Rust formatting and diff
+  checks also passed.
+- Compilation does not establish native behavior. No Windows device or Wine is
+  available here. The Windows CI matrix already runs workspace tests, Clippy,
+  embedded-frontend compilation and the Windows daemon harness; no CI run was
+  triggered or verified for this uncommitted work. New Windows tests use isolated
+  HKCU test registration and temporary private preferences, never the real Run entry.
+- Native MSVC build, GUI rendering, tray and login behavior remain unverified.
+  Linux GUI/physical Android acceptance was not repeated; no frontend behavior or
+  Android production paths were changed.
+
+### Native Windows acceptance (normal user, disposable interactive desktop)
+
+Build with MSVC/Windows SDK, WebView2 and Node installed; keep the GUI, CLI and daemon
+from the same build in the same directory. Clipboard tests replace clipboard data.
+
+```powershell
+cargo test --locked -p lyteboard-desktop -p lyteboard-windows
+cargo clippy --locked -p lyteboard-desktop -p lyteboard-windows --all-targets -- -D warnings
+cargo build --locked -p lyteboard-daemon -p lyteboard-cli
+npm --prefix apps/desktop ci
+npm --prefix apps/desktop run tauri build -- --debug --no-bundle --ci -- --locked
+python apps/daemon/tests/windows_cli.py
+cargo test --locked -p lyteboard-core native_unicode_notifications_privacy_and_images -- --ignored --test-threads=1
+cargo test --locked -p lyteboard-windows locked_clipboard_has_bounded_retry_and_recovers -- --ignored --test-threads=1
+Start-Process .\target\debug\lyteboard-desktop.exe
+.\target\debug\lyteboard.exe status
+```
+
+Manual acceptance checklist:
+
+- New preferences: daemon auto-start, login startup and clipboard/history automation
+  are off. Start/stop daemon from Settings, refresh/focus, restart externally and
+  verify GUI reconnection. Try missing sibling daemon and inspect the error.
+- Launch GUI twice: one window/process per runtime profile. Concurrent CLI/GUI
+  daemon starts retain one daemon. Separate explicit runtime profiles stay isolated.
+- Tray: open by left click/menu; status changes after daemon stop/restart and peer
+  connection. Select peers in Devices, send via tray and check delivery/error notice.
+  Pause/resume preserves recipients/directions. Test close/minimize opt-ins, restore,
+  Quit GUI (CLI ping still succeeds), and Stop daemon and quit (CLI ping fails).
+- Toggle login registration independently of daemon auto-start. Inspect
+  `Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Lyteboard`
+  when enabled; disable and verify only that value is removed. Test a path with
+  spaces/Unicode, then an actual sign-out/sign-in with both daemon preferences.
+- Pair with Linux/Android using the actual LAN listener and matching verification
+  codes. Test cancel/expiry, rename/address/removal, discovery and manual fallback.
+  With firewall access blocked, verify useful failure feedback; change permissions
+  only deliberately outside Lyteboard, then retry.
+- Send/receive Hebrew, emoji, multiline text and PNG/JPEG/WebP through GUI and tray.
+  Test incoming-item copy, opt-in automatic application, selected-recipient sync,
+  echo suppression, history preview/restore/resend and original-byte retention.
+  Test contention retries, locked/unavailable session and startup without peers.

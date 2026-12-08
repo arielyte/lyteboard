@@ -524,3 +524,6 @@ mod tests {
         assert!(validate_pipe_peer_for_user(&server, true, "S-1-0-0").is_err());
     }
 }
+
+pub mod clipboard;
+pub mod login;

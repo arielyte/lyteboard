@@ -68,8 +68,8 @@ def main():
         wait_for(lambda: any(len(row.split("\t")) == 6 and row.split("\t")[4] == str(len(text.encode("utf-8")))
                              for row in beta.cli("history", "list").splitlines()))
         assert "History on" in beta.cli("history", "status")
-        # Windows clipboard operations fail explicitly; network delivery remains available.
-        assert beta.run("clipboard", "copy", check=False).returncode != 0
+        # Native clipboard publication uses the same received payload path.
+        beta.cli("clipboard", "copy")
         old_identity = (root / "Alpha-profile" / "identity.dpapi").read_bytes()
         alpha_address = alpha.listener("status")
         beta.cli("devices", "address", alpha_key, alpha_address)
